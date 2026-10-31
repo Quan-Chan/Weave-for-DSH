@@ -44,7 +44,7 @@ description: 当你需要通过 `weave` 工具操作嵌入的 Weave 画布编辑
 时序图表达参与者之间的交互顺序：
 
 - **参与者**就是一个节点（`weave.addNode`），其**时序线（生命线）**自节点底边中点垂直向下，长度由节点的 `life` 字段决定（像素，缺省 200，最小 40）。`weave.addNode` 在时序图模式下自动带 `life`，也可显式传 `life`。
-- **消息**是两条时序线之间的水平箭头，本质是一条连线加一个高度：`weave.addMessage(fromId, toId, y?)` 的 `y` 是消息离画布顶部的绝对高度（像素），省略时落在源时序线中点并按格取整。消息高度低于两端锚点时自动抬高到合法位置；时序线不够长时自动延长，箭头两端永不悬空。
+- **消息**是两条时序线之间的水平箭头，本质是一条连线加一个高度：`weave.addMessage(fromId, toId, y?)` 的 `y` 是消息在世界坐标下的绝对 Y（像素，与节点 `y` 同一坐标系），省略时落在源时序线中点并按格取整。消息高度低于两端锚点时自动抬高到合法位置；时序线不够长时自动延长，箭头两端永不悬空。
 - 消息按 `y` 从上到下表达时间先后：先发生的事件 `y` 更小。同一对参与者可有多条消息（不同高度）。
 
 | 方法 | 用途 |
@@ -134,7 +134,7 @@ description: 当你需要通过 `weave` 工具操作嵌入的 Weave 画布编辑
 | `App.saveModal()` / `closeModal()` | 保存 / 关闭节点属性窗口 |
 | `App.inlineEdit(type, id)` | 在节点上直接编辑标题 / 描述（`type` 为 `nodeTitle` 或 `nodeDesc`） |
 | `App._showDescEdit(nodeId)` | 在节点标题下方展开描述编辑行 |
-| `App.showCtx(x, y, nodeId?, connId?, target?)` | 打开右键菜单 |
+| `App.showCtx(x, y, target)` | 打开右键菜单。`target` 是一个对象：`{nodeId?, connId?, regionId?, editTarget?, pin?, lifeNodeId?}`（六种目标用对象传，不是位置参数） |
 | `App.showSettings()` / `closeSettings()` | 打开 / 关闭设置面板 |
 | `App.toggleChrome()` | 切换界面 chrome（显示 / 隐藏工具栏等） |
 | `App.toggleReadOnly()` | 切换只读模式 |
@@ -145,7 +145,7 @@ description: 当你需要通过 `weave` 工具操作嵌入的 Weave 画布编辑
 
 | 方法 | 用途与注意 |
 |---|---|
-| 清空画布：`weave.setData({nodes:[],connections:[]})` | 只清空**当前模式**的文档，另一份文档不受影响；先 `weave.getData()` 确认现状再调用。`App.clearAllNodes()` 同时清空当前文档的节点与连线，带原生确认弹窗（离屏执行可能被取消而无效），不用于清空 |
+| 清空画布：`weave.setData({nodes:[],connections:[]})` | 只清空**当前模式**的文档，另一份文档不受影响；先 `weave.getData()` 确认现状再调用。`App.clearAllNodes()` 同时清空当前文档的节点、连线与分区，带原生确认弹窗（离屏执行可能被取消而无效），不用于清空 |
 | `App.exportPNG()` / `App._exportPNGLegacy()` / `App.doExport()` / `App.doImport()` | 触发下载或文件选择器；只需图片或 JSON 时用 `weave.exportPng()` / `getData()` / `setData()` |
 | `App._triggerDownload(href, name)` | 直接触发浏览器下载；`weave.exportPng()` 无此副作用 |
 | 下划线前缀渲染辅助（`App._doRenderLines`、`_buildSpatialIndex`、`_updateNodeVisibility` 等） | 内部渲染管线；数据变更后用 `saveCanvasSnapshot()` + `renderCanvas()` 收尾 |

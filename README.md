@@ -16,7 +16,7 @@
 - **离屏常驻** — 编辑器 iframe 始终存活，AI 在任意页面视图下操作的都是同一份画布
 - **双画布模式** — 节点图与时序图（v2.0+）两份独立文档，AI 经 `weave.setMode` 切换并在任一模式下操作
 - **`weave` AI 工具** — AI 可直接操控画布，见下文
-- **AI 教学 skill 与文档** — 内置 [skills/weave/SKILL.md](skills/weave/SKILL.md) 与 [docs/weave-api.md](docs/weave-api.md)；skill 由插件自动注册进 agent 技能目录，装好即可用，无需手动复制
+- **AI 教学 skill 与文档** — 内置 [skills/weave/SKILL.md](skills/weave/SKILL.md) 与 [docs/weave-api.md](docs/weave-api.md)；skill 在插件 `apply` 时以运行时技能（`source: 'plugin'`）注册，装好即可用，无需手动复制
 
 安装（声明了 `dsh.bundle` 的组合包，一条命令装进 Web profile）：
 
@@ -47,7 +47,7 @@ dsh plugin --profile web add ./weave-for-dsh                    # 本地 checkou
 - **分区** — 顶栏「分区」按钮或 Shift+R / Alt+拖拽绘制可嵌套分区框，整框收编节点，名称 / 颜色可编辑，移动分区随动其节点；v2.0.2 起节点图与时序图两种模式都可用分区
 - **连线** — socket 拖拽创建、删除、标签编辑、贝塞尔曲线自定义调整
 - **画布** — 平移（拖拽 / 中键）、滚轮缩放、适应视图、坐标 HUD 编辑
-- **颜色** — 5 种预设色 + 自定义色轮选择器，Ctrl+滚轮快速切换
+- **颜色** — 5 种预设色（`blue` / `cyan` / `green` / `yellow` / `orange`）+ 自定义色轮选择器，Ctrl+滚轮切换新建节点的默认色
 - **导入/导出** — JSON 导入导出（含分区、收起记录与视口信息）、PNG 导出（内嵌文档存档，拖回画布可还原）、拖拽 JSON 文件导入
 - **其他** — 撤销/重做（最多 50 步）、只读模式、专注模式（Ctrl+H）、对齐设置（节点/分区位置与大小 4 项，含一键重置）、键位设置（首次启动自动弹出，快捷键可自定义）、语言切换（设置内：中文 / English）、自动保存到 localStorage
 
@@ -60,7 +60,7 @@ dsh plugin --profile web add ./weave-for-dsh                    # 本地 checkou
 - `code`（必填）— JavaScript 表达式，支持 `await`
 - `timeoutMs`（可选）— 超时，默认 60000
 
-表达式内可用的全局：`App`（编辑器应用对象）、`Weave`（工具库：`Util` / `Color` / `Geom`）、`weave`（桥接对象：`addNode` / `addRegion` / `removeRegion` / `collapseNode` / `expandNode` / `toggleCollapse` / `canCollapse` / `getData` / `setData` / `exportPng` / `count`）。
+表达式内可用的全局：`App`（编辑器应用对象）、`Weave`（工具库：`Util` / `Color` / `Geom`）、`weave`（桥接对象：`getMode` / `setMode` / `addNode` / `addConnection` / `addMessage` / `addRegion` / `removeRegion` / `collapseNode` / `expandNode` / `toggleCollapse` / `canCollapse` / `getData` / `setData` / `exportPng` / `count`）。
 
 ```js
 weave.getMode()                                                    // 当前画布模式 "graph" | "sequence"

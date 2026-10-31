@@ -60,7 +60,7 @@ await weave.exportPng()
 | `setMode(mode)` | `mode: "graph" \| "sequence"` | 切换后的模式 | 切换画布模式。两种模式各持一份完全独立的文档（含各自的撤销历史与视口），互不影响 |
 | `addNode(spec)` | `spec: { label?, desc?, color?, x?, y?, w?, h?, life? }` | 新节点对象 `{id,label,desc,color,x,y,mirrored,w,h[,life]}` | 加一个节点，自动选中、保存、重渲染。`x`/`y`/`w`/`h` 为像素，`x`/`y` 是节点的**左上角**（非中心点），省略 `w`/`h` 即默认 180×80。颜色可为预设 id（`blue`/`cyan`/`green`/`yellow`/`orange`）或 `#rrggbb`；未知 id 会回退为蓝色。节点落进已有分区时自动加入该分区 `nodeIds`。**时序图下**节点自动带 `life`（时序线长度，像素，缺省 200），也可显式传入 |
 | `addConnection(fromId, toId, opts?)` | `opts: { label?, cp1?, cp2?, mirrored? }` | 新连线对象 `{id,from,to,label,...}` | 在两个节点之间建一条连线（仅节点图），自动保存重渲染 |
-| `addMessage(fromId, toId, y?, opts?)` | `y` 为消息高度（像素）；`opts: { label?, dashed?, color? }` | 新消息对象 `{id,from,to,y,label?,...}` | 在两条时序线之间建一条消息（仅时序图）。`y` 省略时落在源时序线中点并按格取整；低于两端锚点时自动抬高；时序线不够长时自动延长，箭头两端永不悬空 |
+| `addMessage(fromId, toId, y?, opts?)` | `y` 为消息高度（世界坐标绝对 Y，像素，与节点 `y` 同坐标系）；`opts: { label?, dashed?, color? }` | 新消息对象 `{id,from,to,y,label?,...}` | 在两条时序线之间建一条消息（仅时序图）。`y` 省略时落在源时序线中点并按格取整；低于两端锚点时自动抬高；时序线不够长时自动延长，箭头两端永不悬空 |
 | `addRegion(spec)` | `spec: { x, y, w, h, label?, color? }` | 新分区对象 `{id,label,color,x,y,w,h,nodeIds,parentId}` | 画一个分区框（**两种模式都可用**，v2.0.2 起时序图也有分区入口）。`x`/`y`/`w`/`h` 为像素。**整框包含**的未归属节点自动加入 `nodeIds`；被新框圈住的现存分区改挂为子分区；中心命中的最深现存分区设为 `parentId`；自动选中、保存、重渲染 |
 | `removeRegion(id)` | `id` | 剩余分区数组 | 删除一个分区框；框内节点与连线保留，直接子分区上提到被删分区的父级 |
 | `collapseNode(nodeId)` | `nodeId` | `boolean` | 收起节点的可达后代链（仅节点图）。无可收起内容或多父冲突时返回 `false` 且不改状态 |
@@ -107,11 +107,11 @@ weave.setData({
 | `xmlEscapeText` | `xmlEscapeText(str) -> string` | XML 转义（导出 SVG 内嵌样式用） |
 | `debounce` | `debounce(fn, ms) -> fn` | 防抖包装 |
 | `clamp` | `clamp(v, min, max) -> number` | 数值夹取 |
-| `svgEl` | `svgEl(tag) -> Element` | 创建 SVG 元素 |
+| `svgEl` | `svgEl(tag, attrs?) -> Element` | 创建 SVG 元素（`attrs` 为属性对象） |
 | `strokeGridLines` | `strokeGridLines(ctx, step, color, x1,y1,x2,y2, toX, toY)` | 在 canvas 上画网格线 |
 | `positionNearNode` | `positionNearNode(...)` | 计算节点附近的位置 |
 | `roundedRectPath` | `roundedRectPath(...)` | 圆角矩形路径字符串 |
-| `truncateDescForExport` | `truncateDescForExport(desc, maxLines) -> string` | 截断描述文本（导出用） |
+| `truncateDescForExport` | `truncateDescForExport(ctx, desc, maxWidth, maxLines) -> {lines, truncated}` | 按绘制宽度截断描述文本（导出用；`ctx` 为画布 2D 上下文，`lines` 为可见行数组） |
 | `drawExportArrow` | `drawExportArrow(...)` | 在导出 canvas 上画箭头 |
 | `arrayBufferToBase64` | `arrayBufferToBase64(buf) -> string` | ArrayBuffer 转 base64 |
 
@@ -129,31 +129,31 @@ weave.setData({
 
 | 函数 | 签名 | 用途 |
 |---|---|---|
-| `bezierPoint` | `bezierPoint(t, p0, c1, c2, p1) -> {x,y}` | 三次贝塞尔曲线上的点 |
-| `curveSamples` | `curveSamples(...) -> {x,y}[]` | 曲线采样点序列 |
-| `segHitsRect` | `segHitsRect(...) -> bool` | 线段是否命中矩形 |
-| `curvePointAtArc` | `curvePointAtArc(...) -> {x,y}` | 按弧长取曲线上的点 |
-| `curveLength` | `curveLength(...) -> number` | 曲线长度 |
-| `arrowShapeD` | `arrowShapeD(...) -> string` | 箭头 SVG path |
+| `bezierPoint` | `bezierPoint(p0, c1, c2, p1, t) -> {x,y}` | 三次贝塞尔曲线上的点（参数 `t` 在末位） |
+| `curveSamples` | `curveSamples(p0, c1, c2, p1) -> {x,y}[]` | 曲线采样点序列（49 点 / 48 段） |
+| `segHitsRect` | `segHitsRect(ax, ay, bx, by, lx, ly, rx, ry) -> bool` | 线段是否命中矩形（Liang-Barsky，擦边算命中） |
+| `curvePointAtArc` | `curvePointAtArc(p0, c1, c2, p1, arcLen, fromStart, pts?) -> {x,y}\|null` | 按弧长取曲线上的点；整条曲线短于 `arcLen` 时返回 `null` |
+| `curveLength` | `curveLength(p0, c1, c2, p1, pts?) -> number` | 曲线长度 |
+| `arrowShapeD` | `arrowShapeD(tipX, tipY, ux, uy, len, halfW, s) -> string` | 箭头 SVG path |
 | `worldToScreen` | `worldToScreen(wx, wy, panX, panY, scale) -> {x,y}` | 世界坐标 → 屏幕坐标 |
 | `screenToWorld` | `screenToWorld(sx, sy, panX, panY, scale) -> {x,y}` | 屏幕坐标 → 世界坐标 |
 | `boxRect` | `boxRect(sx, sy, cx, cy) -> {lx,ly,rx,ry}` | 框选矩形的规范 min/max 归一化 |
 | `rectContains` | `rectContains(lx, ly, rx, ry, bx, by, bw, bh) -> bool` | 整矩形 `(bx,by,bw,bh)` 位于 `(lx,ly)-(rx,ry)` 之内（含边界） |
-| `rectsIntersect` | `rectsIntersect(lx, ly, rx, ry, bx, by, bw, bh) -> bool` | 矩形相交（擦边不算相交） |
 | `collapseClosure` | `collapseClosure(connections, rootId) -> id[]` | 沿连线方向收集根节点之后全部可达节点的 id（不含根自身） |
 | `hasMultiParentConflict` | `hasMultiParentConflict(connections, closureIds) -> bool` | 闭包内是否存在被 ≥2 个不同节点连接的节点（同一节点平行连线只算一个父节点） |
 | `snapFrames` | `snapFrames(dx, dy) -> {x,y}[]` | 过冲吸附帧序列（100ms 线性 + 50ms 过冲尾段，1ms 采样） |
-| `nodesBBox` | `nodesBBox(nodes, sizeFn) -> {minX,minY,maxX,maxY}` | 批量节点包围盒 |
-| `getSocketAnchor` | `getSocketAnchor(...) -> {x,y}` | socket 锚点位置 |
-| `connLabelPos` | `connLabelPos(...) -> {x,y}` | 连线标签位置 |
-| `connArrowBaseX` | `connArrowBaseX(...) -> number` | 箭头基线 x |
-| `buildPathFromCp` | `buildPathFromCp(...) -> string` | 用控制点构建路径 |
-| `getConnControlPoints` | `getConnControlPoints(conn, fromNode, toNode) -> {cp1,cp2}` | 计算连线控制点 |
-| `connOffYFromIdx` | `connOffYFromIdx(idx) -> number` | 平行连线垂直偏移 |
-| `getNodeSize` | `getNodeSize(node) -> {w,h}` | 节点尺寸 |
-| `getNodeRect` | `getNodeRect(node) -> rect` | 节点矩形 |
-| `getNodeClamp` | `getNodeClamp(...)` | 节点世界坐标夹取 |
-| `connArrows` | `connArrows(conn, fromNode, toNode) -> ...` | 连线箭头信息 |
+| `nodesBBox` | `nodesBBox(nodes, rectOf) -> {minX,maxX,minY,maxY}` | 批量节点包围盒（`rectOf(n)` 返回 `{x,y,w,h}`） |
+| `getSocketAnchor` | `getSocketAnchor(node, side) -> {x,y}` | socket 锚点位置（`side` 为 `'in'`/`'out'`，取节点垂直中心） |
+| `connLabelPos` | `connLabelPos(fromOut, toIn, cp) -> {x,y}` | 连线标签位置（曲线 t=0.5 处） |
+| `connArrowBaseX` | `connArrowBaseX(node) -> number` | 箭头基线方向（镜像为 `-1`，否则 `1`） |
+| `buildPathFromCp` | `buildPathFromCp(fromX, fromY, toX, toY, cp, scale) -> string` | 用控制点构建 SVG 路径 |
+| `getConnControlPoints` | `getConnControlPoints(fromX, fromY, toX, toY, cp1, cp2, mirrored1, mirrored2, offY) -> {c1x,c1y,c2x,c2y}` | 计算连线控制点（入参是两端坐标与镜像态，不是节点对象；`cp1/cp2` 为 `{dx,dy}` 增量） |
+| `connOffYFromIdx` | `connOffYFromIdx(idx) -> number` | 平行连线垂直偏移（第 1 条为 0，之后上下交替） |
+| `connBowY` | `connBowY(offY) -> number` | 避让偏移造成的向下弯曲量（0.75·offY，只取正值） |
+| `getNodeSize` | `getNodeSize(node) -> {w,h}` | 节点尺寸（缺省 180×80） |
+| `getNodeRect` | `getNodeRect(node) -> {x,y,w,h}` | 节点矩形 |
+| `getNodeClamp` | `getNodeClamp(h) -> number` | 节点高度可容纳的描述行数（按 11px/1.35 推导，最小 1） |
+| `connArrows` | `connArrows(fromOut, toIn, cp, s, hex, baseOutX, baseInX) -> ...` | 连线两端箭头几何（`s` 为缩放，`baseOutX/baseInX` 分别取自源/目标节点） |
 | `seqLifeLen` | `seqLifeLen(node) -> number` | 时序线有效长度（`node.life` 缺省时取 200，像素） |
 | `seqLifeAnchor` | `seqLifeAnchor(node) -> {x,y}` | 时序线锚点 = 节点底边中点 |
 | `seqLifeEnd` | `seqLifeEnd(node) -> {x,y}` | 时序线末端坐标 = 锚点向下延伸 life |
@@ -226,18 +226,19 @@ App.saveCanvasSnapshot(); App.renderCanvas();
 
 分区是画布上的可见矩形框，用于把若干节点归入同一区域，可嵌套（**节点图与时序图都可用**——v2.0.2 起画框分区在时序图模式重新开放，Alt+拖拽、「分区」按钮与 Region 键照常工作，v2.0.2 起「高度对齐」与画框分区互斥）。一个节点同一时刻至多归属一个分区；`nodeIds` 为该分区的直属节点（拖入拖出自动维护），`parentId` 为父分区 id，`null` 表示顶级。分区在渲染上位于连线层之下，父分区先画、子分区叠于其上。
 
+> 建分区走 `weave.addRegion()`——`App` 上没有 `addRegion`；界面路径是拖拽出框后由 `App.finalizeRegionCreate()` 落定。下面的查询与删除方法都在 `App` 上。
+
 | 函数 | 签名 | 说明 |
 |---|---|---|
-| `addRegion(spec)` | `addRegion({x,y,w,h,label?,color?}) -> region` | 建分区（像素坐标），见 §2 `weave.addRegion`。整框包含的未归属节点入 `nodeIds`；被新框圈住的现存分区改挂为子分区；中心命中的最深现存分区为 `parentId` |
 | `removeRegion(id)` | `removeRegion(id) -> void` | 删除分区框；框内节点/连线保留，直接子分区上提到被删分区的父级 |
 | `openRegionModal(id)` | — | 打开分区属性模态框（名称 / 颜色） |
 | `saveRegionModal()` / `closeRegionModal()` | — | 保存 / 关闭分区模态框 |
-| `_getRegionById(id)` | — | 按 id 查分区 |
-| `_regionAtPoint(wx, wy)` | — | 世界坐标点命中的最深分区；未命中返回 `null` |
-| `_regionChildIds(parentId)` | — | 直接子分区 id 集合 |
-| `_regionDescendantIds(id)` | — | 全部后代分区 id（DFS） |
-| `_regionAncestorIds(id)` | — | 父链上所有分区 id |
-| `_regionAllNodeIds(regionId)` | — | 分区及全部后代分区的节点 id 并集 |
+| `_getRegionById(id)` | — | 按 id 查分区，返回分区对象 |
+| `_regionAtPoint(wx, wy)` | — | 世界坐标点命中的最深分区（返回分区对象）；未命中返回 `null` |
+| `_regionChildIds(parentId)` | — | 直接子分区 id 集合（`Set`） |
+| `_regionDescendantIds(id)` | — | 全部后代分区 id（DFS，返回 `Set`） |
+| `_regionDepth(r)` | — | 分区在树中的深度（父链长度），渲染叠放与命中优先级按它排序 |
+| `_regionAllNodeIds(regionId)` | — | 分区及全部后代分区的节点 id 并集（`Set`） |
 | `_syncNodeRegionMembership(nodeId)` | — | 按节点中心点命中的最深分区同步归属（拖拽落位与新建节点后调用） |
 | `selectedRegionId` | 字段 | 当前选中分区 id，无选中为 `null` |
 | `canvasState.regions` | 数组 | 分区数据，可直接 push/splice（之后 `saveCanvasSnapshot()` + `renderCanvas()`） |
@@ -334,9 +335,9 @@ App._clearHighlight();
 | 函数 | 签名 | 说明 |
 |---|---|---|
 | `selectedNodeIds` / `selectedConnIds` | Set | 当前选中 id 集合 |
-| `showCtx(x, y, nodeId?, connId?, editTarget?)` | — | 在屏幕坐标弹出右键菜单 |
+| `showCtx(x, y, target)` | — | 在屏幕坐标弹出右键菜单。`target` 是对象：`{nodeId?, connId?, regionId?, editTarget?, pin?, lifeNodeId?}`（六种目标用对象传，不是位置参数）；全空即画布菜单 |
 | `_clearCtx()` | — | 关闭右键菜单 |
-| 菜单动作 | `ctxProps` / `ctxEdit` / `ctxDup` / `ctxMirror` / `ctxResize` / `ctxResetSize` / `ctxCurveDrag` / `ctxResetCurve` / `ctxDel` / `ctxResetKeybinds` | 对应菜单项的行为（属性/编辑/复制/镜像/调整大小/重置大小/曲线编辑/重置曲线/删除） |
+| 菜单动作 | `ctxProps` / `ctxEdit` / `ctxDup` / `ctxMirror` / `ctxResize` / `ctxResetSize` / `ctxCurveDrag` / `ctxResetCurve` / `ctxDel` / `ctxHl` / `ctxSeqMove` / `ctxSeqDash` / `ctxLifeColor` / `ctxRegionFrameMove` / `ctxRegionResizeMode` | 对应菜单项的行为（属性/编辑/复制/镜像/调整大小/重置大小/曲线编辑/重置曲线/删除/高亮关联/移动时序消息/切换虚线/时序线颜色/移动分区框/调整分区框大小）。「重置键位」是按钮 `btnResetKeybinds`，对应 `App._resetKeybinds()`，不是菜单动作 |
 
 ### 4.5 内联编辑与模态框
 
@@ -346,7 +347,7 @@ App._clearHighlight();
 | `saveInlineEdit()` / `closeInlineEdit()` | — | 保存 / 关闭内联编辑 |
 | `openNodeModal(id)` | — | 打开节点属性模态框（标签、描述、颜色） |
 | `saveModal()` / `closeModal()` | — | 保存 / 关闭模态框 |
-| `showDescEdit(nodeId)` / `_saveDescEdit()` / `_closeDescEdit()` | — | 节点标题下方的描述编辑行 |
+| `_showDescEdit(nodeId)` / `_saveDescEdit()` / `_closeDescEdit()` | — | 节点标题下方的描述编辑行 |
 
 ### 4.6 撤销 / 重做 / 保存
 
@@ -355,8 +356,7 @@ App._clearHighlight();
 | `saveCanvasSnapshot()` | — | 当前状态入撤销历史（**每次数据变更后调用**），并自动 localStorage 保存 |
 | `canvasUndo()` / `canvasRedo()` | — | 撤销 / 重做（最多 50 步） |
 | `saveCanvas()` | — | 仅持久化到 localStorage（不产生历史） |
-| `_serializeData()` | — | 返回导出用序列化对象 `{nodes, connections, regions, viewport}`（已收起节点带 `collapse` 字段；分区 `x/y/w/h` 与节点同规则折算为网格单位） |
-| `_restoreFromSerialized(d, opts?)` | — | 用序列化数据整体恢复画布 |
+| `_serializeData()` | — | 返回导出用序列化对象（节点图 `{mode, nodes, connections, regions, viewport}`；时序图走 `weave-sequence` 格式）。已收起节点带 `collapse` 字段；分区 `x/y/w/h` 与节点同规则折算为网格单位 |
 | `_restoreCanvasSnapshot(snapshot)` | — | 恢复一条历史快照 |
 | `updateCanvasUndoButtons()` | — | 刷新撤销/重做按钮禁用态 |
 
@@ -382,7 +382,7 @@ App._clearHighlight();
 | `_resolveColor(hexOrId)` | — | 归一为 `{cls?, hex, isPreset}` |
 | `_setGenColor(id)` | — | 设置生成颜色（新节点默认色） |
 | `_cycleNodeColors()` | — | 循环切换所选节点颜色 |
-| `openCustomPicker(onPick, initial?)` | — | 打开自定义色轮选择器 |
+| `openCustomPicker(initHex, onConfirm)` | — | 打开自定义色轮选择器。**参数顺序是（初始色, 回调）**：`initHex` 为 `#rrggbb` 或 `null`，`onConfirm` 收到选中的色值 |
 | `cancelCustomPicker()` / `confirmCustomColor()` | — | 关闭 / 确认自定义色 |
 | `_loadCustomColors()` / `_saveCustomColors()` | — | 读写自定义色（localStorage） |
 
@@ -392,7 +392,7 @@ App._clearHighlight();
 |---|---|---|
 | `showSettings()` / `closeSettings()` | — | 打开 / 关闭设置面板 |
 | `_showSettingsTab(tab)` | — | 切到指定设置页 |
-| `setLang('zh'\|'en')` / `setLangZh()` / `setLangEn()` | — | 切换语言 |
+| `setLang('zh'\|'en')` | — | 切换语言（界面语言按钮 `.lang-btn[data-lang]` 统一绑到它） |
 | `t(key, params?)` | — | 取当前语言文案 |
 | `_keybinds` | 对象 | 当前快捷键映射表 |
 | `_keyMatch(action, e)` | — | 判断事件是否匹配某快捷键动作 |
@@ -409,8 +409,7 @@ App._clearHighlight();
 | `toggleReadOnly()` | — | 切换只读模式（读写状态存在 `readOnly` 字段） |
 | `toggleChrome()` | — | 切换界面 chrome（隐藏/显示工具栏等） |
 | `showToast(text, type?, ms?)` | — | 顶部 toast 提示 |
-| `_getEl(id)` | — | 取某 id 的 DOM 元素（见 §5） |
-| `_updateStatusBadge()` | — | 刷新左下角「N 节点 · M 连线」徽标（分区不计入） |
+| `_getEl(id)` | — | 取某 id 的 DOM 元素并缓存（见 §5） |
 
 ### 4.11 画布模式与时序图
 
@@ -432,7 +431,7 @@ App._clearHighlight();
 时序图专有数据语义（内存像素）：
 
 - **参与者**即节点，时序线自节点**底边中点**（`seqLifeAnchor`）垂直向下，长度由 `node.life`（缺省 200、最小 40）决定，可带 `lifeColor`。
-- **消息**是连线加高度：`conn.y` 为画布绝对 Y（像素）；平行消息的避让偏移按"同一时间高度上水平投影重叠"分组。
+- **消息**是连线加高度：`conn.y` 为世界坐标下的绝对 Y（像素，与节点 `y` 同坐标系）；平行消息的避让偏移按"同一时间高度上水平投影重叠"分组（只共一个端点的链式相邻不算重叠）。
 - 不变量：消息必须落在两端时序线范围内，落点超出现有长度时自动延长相应时序线（箭头两端永不悬空）。
 - v2.0.3 修正了两处落点/避让判定：同高链式消息（A→B→C，只共一个端点）不再被误判为需弯折；垂直排列的参与者之间消息按"落点是否落在时序线跨度内"优先裁决，不再只比水平距离。
 
@@ -464,37 +463,42 @@ App._clearHighlight();
 
 ### 4.12 App 全部成员索引
 
-> 以下为 `App` 上可直接调用的完整成员表（源自 `Object.getOwnPropertyNames(App)`）。`#` 表示点击后通常伴随 `saveCanvasSnapshot()` + `renderCanvas()`。
+> 以下为 `App` 上可直接调用的完整成员表（源自 `Object.getOwnPropertyNames(App)`，对应捆绑编辑器 **v2.0.3**，共 475 项）。
 
 | 类别 | 成员 |
 |---|---|
-| **状态字段** | `canvasState`、`dragState`、`isDragging`、`socketDragState`、`panX`、`panY`、`scale`、`selectedNodeIds`、`canvasPanState`、`canvasBoxState`、`regionDragState`、`regionMoveState`、`selectedRegionId`、`_regionModeActive`、`_regionJustCreated`、`_regionPanMoved`、`_regionDblCreated`、`_regionDblRect`、`_regionDblLabel`、`_regionEditEl`、`_frameMoveRegionId`、`_regionResizeId`、`_boxSelectJustCompleted`、`canvasHistoryIndex`、`_canvasHistoryMax`、`_linesRaf`、`_renderFilter`、`_cellSize`、`_nodeCells`、`_nodeCellMap`、`_connByNode`、`_connByIdMap`、`_lastVisibleCells`、`_lastRenderScale`、`_resolveColorCache`、`_forceRerenderPending`、`_modalNodeId`、`_regionModalId`、`_inlineEditTarget`、`_inlineTeardown`、`_descEditNodeId`、`_descEditBlur`、`_descEditKeydown`、`_chromeHidden`、`_ctxNodeId`、`_ctxConnId`、`_ctxRegionId`、`_ctxEditTarget`、`selectedConnIds`、`_curveEditState`、`_customColors`、`_cpState`、`_cpEls`、`_cpOnConfirm`、`_wheelImageData`、`_wheelCleanup`、`_selectedGenColor`、`readOnly`、`_autoOpenModal`、`_snapNodes`、`_snapSize`、`_snapRegionPos`、`_snapRegionSize`、`_suppressNextCanvasClick`、`_dragJustFinished`、`_zOrderDirty`、`_lastAddCenterX`、`_lastAddCenterY`、`_addCounter`、`_lang`、`_keybinds`、`_keybindEditing`、`_els`、`_nodeElMap`、`_nodeByIdCache`、`_nodeZOrder`、`_cachedCW`、`_cachedCH`、`_settings`、`_idSeq`、`_connOffsCache`、`_collapseDerived`、`_regionSnapAnim`、`_eggRunning`、`debouncedAutoSave`、`_clipboard`、`_activeSnapAnims`、`_snapDataInterval`、`_snapRenderRaf`、`_snapDataHz`、`_dblClickTarget`、`_visPathByKey`、`_hitPathByKey`、`_labelByKey`、`_arrowPathByKey`、`hlNodeIds`、`hlConnKeys`、`_hlBaseOrder`、`_hlLiftPos` |
+| **状态字段** | `canvasState`、`_mode`、`_modeStore`、`dragState`、`isDragging`、`socketDragState`、`panX`、`panY`、`scale`、`selectedNodeIds`、`selectedConnIds`、`canvasPanState`、`canvasBoxState`、`regionDragState`、`regionMoveState`、`alignDragState`、`seqMsgDragState`、`_seqLifeDragState`、`_seqMoveState`、`_seqAnimState`、`selectedRegionId`、`_regionModeActive`、`_boxModeActive`、`_alignModeActive`、`_multiSelectMode`、`_multiTap`、`_regionJustCreated`、`_regionPanMoved`、`_regionDblCreated`、`_regionDblRect`、`_regionDblLabel`、`_regionEditEl`、`_frameMoveRegionId`、`_regionResizeId`、`_boxSelectJustCompleted`、`canvasHistoryIndex`、`_canvasHistoryMax`、`_linesRaf`、`_renderFilter`、`_cellSize`、`_nodeCells`、`_nodeCellMap`、`_connByNode`、`_connByIdMap`、`_lastVisibleCells`、`_lastRenderScale`、`_resolveColorCache`、`_forceRerenderPending`、`_modalNodeId`、`_regionModalId`、`_inlineEditTarget`、`_inlineTeardown`、`_descEditNodeId`、`_descEditBlur`、`_descEditKeydown`、`_chromeHidden`、`_ctxNodeId`、`_ctxConnId`、`_ctxRegionId`、`_ctxEditTarget`、`_ctxPin`、`_ctxLifeId`、`_ctxGuardUntil`、`_connModalTarget`、`_connModalColor`、`_curveEditState`、`_customColors`、`_cpState`、`_cpEls`、`_cpOnConfirm`、`_wheelImageData`、`_wheelCleanup`、`_selectedGenColor`、`readOnly`、`_autoOpenModal`、`_snapNodes`、`_snapSize`、`_snapRegionPos`、`_snapRegionSize`、`_snapConn`、`_snapToggleDefs`、`_miscToggleDefs`、`_connFollowGraph`、`_connFollowSeq`、`_seqMsgFollow`、`_storageErrorShown`、`_suppressNextCanvasClick`、`_dragJustFinished`、`_panJustFinished`、`_panActuallyMoved`、`_lastPointerDownAt`、`_zOrderDirty`、`_lastAddCenterX`、`_lastAddCenterY`、`_addCounter`、`_lang`、`_keybinds`、`_keybindEditing`、`_els`、`_nodeElMap`、`_nodeByIdCache`、`_nodeZOrder`、`_cachedCW`、`_cachedCH`、`_settings`、`_idSeq`、`_connOffsCache`、`_collapseDerived`、`_regionSnapAnim`、`_nodeDragSnapBatch`、`_eggRunning`、`debouncedAutoSave`、`_clipboard`、`_activeSnapAnims`、`_snapDataInterval`、`_snapRenderRaf`、`_snapDataHz`、`_dblClickTarget`、`_visPathByKey`、`_hitPathByKey`、`_labelByKey`、`_arrowPathByKey`、`hlNodeIds`、`hlConnKeys`、`_hlBaseOrder`、`_hlLiftPos`、`_touchMode`、`_touch`、`_touchPinch`、`_touchRecent`、`_touchLastTap`、`_touchIgnore`、`_ptrLive` |
 | **工具方法** | `_getEl`、`_genId`、`_snap`、`t`、`showToast` |
-| **语言** | `_applyLangUI`、`setLang`、`setLangZh`、`setLangEn`、`_updateLangButtons` |
+| **语言** | `_applyLangUI`、`setLang`、`_updateLangButtons` |
 | **存储** | `_lsGet`、`_lsSet`、`_lsGetJson` |
 | **查找** | `_getNodeMap`、`_getNodeById` |
-| **状态徽标** | `_updateStatusBadge` |
 | **撤销/保存** | `saveCanvasSnapshot`、`_serializeData`、`_serializeSequenceData`、`_serializeRegions`、`saveCanvas`、`canvasUndo`、`canvasRedo`、`_restoreCanvasSnapshot`、`updateCanvasUndoButtons` |
-| **导入/校验** | `_validateLoadedData`、`_prepareSerializedData`、`_sequenceDocumentToData`、`_commitSerialized`、`_restoreFromSerialized`、`_loadFromData` |
+| **导入/校验** | `_validateLoadedData`、`_prepareSerializedData`、`_sequenceDocumentToData`、`_commitSerialized`、`_loadFromData` |
 | **颜色** | `_resolveColor`、`_loadCustomColors`、`_saveCustomColors`、`_cycleNodeColors`、`openCustomPicker`、`cancelCustomPicker`、`confirmCustomColor`、`_renderModalDots`、`_dotsHtml`、`_setActiveDot`、`_buildDotPanel`、`_buildModalDots`、`_renderColorWheel`、`_updateWheelDot`、`_updateCpUI`、`_cpFromRGB`、`_cpFromWheel`、`_applyGenColorUI`、`_setGenColor`、`_buildGDots`、`_gOpenCustomPicker` |
 | **视口/网格** | `_refreshContainerCache`、`getWorldPos`、`_viewportCenterWorld`、`_computeViewport`、`_zoomAbout`、`applyViewTransform`、`_drawGrid`、`updateCoordDisplay`、`_initCoordEditable`、`clampPan`、`centerCanvasOnNodes`、`centerCanvasOnOrigin` |
-| **渲染** | `_rebuildZOrder`、`_applyZOrder`、`_bringToFront`、`_destroyNodeEls`、`_forceRerender`、`updateNodePositions`、`_prepCanvas`、`_ensureCanvasSkeleton`、`_renderNodes`、`_syncResizeHandles`、`_applyNodeSize`、`_hideResizeHandles`、`_showResizeHandles`、`_updateNodeAppearance`、`_postRenderUpdate`、`_finalizeRender`、`_refreshOverflowFlags`、`_cancelSnapAnim`、`renderCanvas` |
-| **连线渲染** | `_getConnGeometry`、`_buildLinePath`、`_ensureSvgLayers`、`renderLines`、`_bindConnEl`、`_doRenderLines`、`_renderTempLine`、`_reconcileEl`、`_removeReconciled`、`_renderConnection`、`_removeConnection` |
+| **渲染** | `_rebuildZOrder`、`_applyZOrder`、`_bringToFront`、`_destroyNodeEls`、`_nodeIsSel`、`_connIsSel`、`_forceRerender`、`updateNodePositions`、`_prepCanvas`、`_ensureCanvasSkeleton`、`_renderNodes`、`_syncResizeHandles`、`_applyNodeSize`、`_hideResizeHandles`、`_showResizeHandles`、`_updateNodeAppearance`、`_syncFoldBadge`、`_refreshFoldBadges`、`_postRenderUpdate`、`_finalizeRender`、`_refreshOverflowFlags`、`_cancelSnapAnim`、`renderCanvas` |
+| **连线渲染** | `_getConnGeometry`、`_buildLinePath`、`_connLineColor`、`_connFollowsNodeColor`、`_styleConnLayer`、`_ensureSvgLayers`、`renderLines`、`_bindConnEl`、`_doRenderLines`、`_renderTempLine`、`_reconcileEl`、`_removeReconciled`、`_renderConnection`、`_removeConnection` |
 | **空间索引/性能** | `_buildSpatialIndex`、`_getActiveCells`、`_getCellConnections`、`_updateNodeVisibility`、`_panUpdateConnections`、`_animateNodeToGrid`、`_snapDataTick`、`_snapRenderTick` |
-| **交互** | `_bindDragListeners`、`onCanvasMouseDown`、`finalizeBoxSelect`、`onCanvasWheel`、`_bindSocketDrag`、`_bindNodeEvents`、`_bindResizeHandles`、`_initGlobalEvents`、`startNodeDrag`、`startSocketDrag`、`_findSocketHit`、`_onCanvasClick`、`_onCanvasDblClick` |
-| **快捷键** | `_loadKeybinds`、`_keyMatch`、`_keybindLabel` |
+| **吸附动画引擎** | `_ensureSnapEngine`、`_animateSnapTo`、`_settleNodeDragSnapBatch` |
+| **交互** | `_bindDragListeners`、`onCanvasMouseDown`、`finalizeBoxSelect`、`onCanvasWheel`、`_bindSocketDrag`、`_bindNodeEvents`、`_bindResizeHandles`、`_initGlobalEvents`、`startNodeDrag`、`startSocketDrag`、`_findSocketHit`、`_onCanvasClick`、`_onCanvasDblClick`、`_swallowNextCanvasClick`、`_resizeNodeTo`、`_syncNodeBox`、`_applyRegionPreviewColor` |
+| **指针 / 触控** | `_initPointerEvents`、`_isTouchPointer`、`_touchFire`、`_ptrDown`、`_ptrMove`、`_ptrUp`、`_ptrCancel`、`_ptrGeometry`、`_touchBeginDrag`、`_touchLongPress`、`_touchTap`、`_touchAbortSingle`、`_touchPinchStart`、`_touchPinchMove` |
+| **快捷键** | `_loadKeybinds`、`_keyMatch`、`_keybindLabel`、`_hlModifierMatch`、`_refreshKeybindInputs` |
 | **描述编辑** | `_showDescEdit`、`_saveDescEdit`、`_closeDescEdit` |
 | **节点操作** | `clearAllNodes`、`_addNodeAt`、`_resetAddAnchor`、`addNode`、`copyNodes`、`pasteNodes`、`selectAllNodes`、`removeNode`、`removeNodes`、`_pruneCollapseOnRemove` |
-| **分区（region）** | `openRegionModal`、`saveRegionModal`、`closeRegionModal`、`removeRegion`、`ctxRegionFrameMove`、`ctxRegionResizeMode`、`toggleRegionMode`、`finalizeRegionCreate`、`startRegionMove`、`_setRegionMode`、`_regionAtPoint`、`_getRegionById`、`_regionChildIds`、`_regionDescendantIds`、`_regionAncestorIds`、`_regionDepth`、`_regionAllNodeIds`、`_regionContainsRegion`、`_syncNodeRegionMembership`、`_selectRegionOnly`、`_renderRegions`、`_updateRegionPreview`、`_applyRegionTransform`、`_startRegionResizeDrag`、`_enterRegionResize`、`_exitRegionResize`、`_enterRegionLabelEdit`、`_endRegionLabelEdit`、`_beginRegionLabelEdit`、`_cancelRegionSnapAnim`、`_animateRegionSnap`、`_clearRegionSelection`、`_markRegionDragFinished`、`_buildRegionModalDots` |
+| **分区（region）** | `openRegionModal`、`saveRegionModal`、`closeRegionModal`、`removeRegion`、`ctxRegionFrameMove`、`ctxRegionResizeMode`、`toggleRegionMode`、`finalizeRegionCreate`、`startRegionMove`、`_setRegionMode`、`_regionAtPoint`、`_getRegionById`、`_regionChildIds`、`_regionDescendantIds`、`_regionDepth`、`_regionAllNodeIds`、`_syncNodeRegionMembership`、`_selectRegionOnly`、`_renderRegions`、`_updateRegionPreview`、`_applyRegionTransform`、`_startRegionResizeDrag`、`_enterRegionResize`、`_exitRegionResize`、`_exitRegionFrameMove`、`_enterRegionLabelEdit`、`_endRegionLabelEdit`、`_beginRegionLabelEdit`、`_cancelRegionSnapAnim`、`_animateRegionSnap`、`_clearRegionSelection`、`_buildRegionModalDots` |
 | **收起 / 展开（collapse）** | `collapseChain`、`expandChain`、`toggleCollapse`、`_canToggleCollapse`、`_isCollapseHidden`、`_isConnectionCollapseHidden`、`_rebuildCollapseDerived`、`_collapseDerivedData`、`_flushRenderSync` |
-| **画布模式与时序图** | `_mode`、`_isSeqMode`、`_setMode`、`_modeStore`、`_docKey`、`_ensureModeStore`、`_loadStoredDoc`、`_applyModeChrome`、`_snapSeqY`、`_seqMsgY`、`_seqLifeAnchor`、`_tailClampY`、`_repairSeqMessages`、`_cancelSeqAnim`、`_animateSeqValue`、`_createSeqMessage`、`_connFollowSeq`、`_seqMoveState` |
-| **关联高亮** | `_highlightAtNode`、`_clearHighlight`、`_hlBlur`、`_hlLiftLayer`、`_hlLiftConnection`、`_hlLiftConns` |
-| **模态框** | `openNodeModal`、`closeModal`、`saveModal` |
+| **画布模式** | `_isSeqMode`、`_setMode`、`_docKey`、`_ensureModeStore`、`_loadStoredDoc`、`_applyModeChrome`、`_updateModeToggle`、`toggleSeqMode` |
+| **时序图（几何 / 渲染）** | `_snapSeqY`、`_seqMsgY`、`_clampSeqMsgY`、`_seqLifeAnchor`、`_seqLifeMin`、`_seqLifeHex`、`_lifeLenFromTail`、`_tailClampY`、`_repairSeqMessages`、`_cancelSeqAnim`、`_animateSeqValue`、`_createSeqMessage`、`_seqHandleEl`、`_renderSeqLifelines`、`_renderSeqPins`、`_renderTempSeqLine`、`_findSeqLifeHit`、`startSeqLifeDrag`、`startSeqMsgDrag` |
+| **时序图（消息交互）** | `_enterSeqConnMove`、`_seqMoveGroupFor`、`startSeqConnMoveDrag`、`_dragSeqHeights`、`_enterSeqPinMove`、`_seqPinConns`、`startSeqPinMoveDrag`、`_exitSeqMove`、`_pruneSeqMoveState`、`ctxSeqMove`、`ctxSeqDash`、`ctxLifeColor`、`_seqMsgBreaking`、`_seqBreakInfo`、`_seqBreakHex`、`_toastSeqDropped` |
+| **关联高亮** | `_highlightAtNode`、`_clearHighlight`、`_hlBlur`、`_hlLiftLayer`、`_hlLiftConnection`、`_hlLiftConns`、`_hlTargetsFor`、`_hlRecordPositions`、`_hlSyncLiftStyles` |
+| **模态框** | `openNodeModal`、`closeModal`、`saveModal`、`openConnProps`、`closeConnModal`、`saveConnModal`、`_buildConnModalDots` |
 | **克隆/内联** | `_cloneNode`、`_enterNodeInlineEdit`、`_bindInlineInputs`、`closeInlineEdit`、`_getInlineInput`、`saveInlineEdit`、`inlineEdit` |
-| **右键菜单** | `ctxProps`、`ctxMirror`、`ctxResize`、`ctxResetSize`、`ctxDup`、`ctxDel` |
-| **连线工具** | `_getConnById`、`_createConnection`、`_getConnOffY`、`_buildConnOffsetMap`、`_dropSelectionIfGone`、`_clearCurveEditIfNodesGone`、`_removeCurveHandles`、`_clearConnSelection`、`ctxCurveDrag`、`ctxResetCurve`、`_renderCurveHandles`、`_exitCurveEdit`、`_deleteConnection`、`_deleteConnections`、`_clearCtx` |
-| **只读/设置/chrome** | `toggleReadOnly`、`showSettings`、`_showSettingsTab`、`_startKeybindEdit`、`_cancelKeybindEdit`、`_bindKeybindInputs`、`_resetKeybinds`、`closeSettings`、`toggleChrome` |
-| **右键/导入导出** | `showCtx`、`ctxEdit`、`_readJsonFile`、`_guardHasNodes`、`_triggerDownload`、`doExport`、`_inlineExportFonts`、`_buildExportStyleText`、`_buildExportSnapshot`、`_buildExportSvgXml`、`_loadSvgImage`、`_foreignObjectProbe`、`_canUseDomSnapshot`、`_runSnapshotTiles`、`_validateExportContent`、`_drawExportGrid`、`_computeContentBounds`、`exportPNG`、`_exportPNGLegacy`、`doImport` |
+| **右键菜单** | `showCtx`、`showCanvasCtx`、`_clearCtx`、`ctxProps`、`ctxEdit`、`ctxDup`、`ctxMirror`、`ctxResize`、`ctxResetSize`、`ctxDel`、`ctxHl` |
+| **连线工具** | `_getConnById`、`_createConnection`、`_copyConnOpts`、`_getConnOffY`、`_buildConnOffsetMap`、`_dropSelectionIfGone`、`_clearCurveEditIfNodesGone`、`_removeCurveHandles`、`_clearConnSelection`、`ctxCurveDrag`、`ctxResetCurve`、`_renderCurveHandles`、`_exitCurveEdit`、`_deleteConnection`、`_deleteConnections` |
+| **对齐 / 框选 / 多选模式** | `_setBoxMode`、`toggleBoxMode`、`_setMultiSelectMode`、`toggleMultiSelectMode`、`_setAlignMode`、`toggleAlignMode`、`_startAlignDrag`、`_alignTargets`、`_updateAlignPreview`、`_clearAlignPreview`、`_applyAlignToHeight` |
+| **只读/设置/chrome** | `toggleReadOnly`、`showSettings`、`_showSettingsTab`、`_applySettingsModeFilter`、`_settingRowInMode`、`_allToggleDefs`、`_startKeybindEdit`、`_cancelKeybindEdit`、`_bindKeybindInputs`、`_resetKeybinds`、`_resetSnapSettings`、`closeSettings`、`toggleChrome` |
+| **导入导出** | `_readJsonFile`、`_readImageFile`、`_readImportFile`、`_guardHasNodes`、`_triggerDownload`、`_downloadPngWithDoc`、`doExport`、`doImport`、`_inlineExportFonts`、`_buildExportStyleText`、`_buildExportSnapshot`、`_buildExportSvgXml`、`_loadSvgImage`、`_foreignObjectProbe`、`_canUseDomSnapshot`、`_runSnapshotTiles`、`_validateExportContent`、`_drawExportGrid`、`_computeContentBounds`、`exportPNG`、`_exportPNGLegacy` |
+| **彩蛋** | `startEasterEgg`、`_eggScheduleLetterEat`、`_eggCreateFlyNode`、`_eggLand`、`_eggFinish`、`_eggSpit`、`spinAboutSigma` |
 
 > 带 `_` 前缀的方法属内部实现，在该 iframe 内同样可直接调用；这些方法多用于底层管线，改数据后调用 `saveCanvasSnapshot()` 与 `renderCanvas()` 使改动可见并进入撤销历史。
 
@@ -504,7 +508,7 @@ App._clearHighlight();
 
 编辑器的 DOM 元素 id 如下，可用 `App._getEl('id')` 或 `document.getElementById('id')` 访问（多数由 `App._getEl` 缓存）。
 
-**工具栏按钮**：`btnAddNode`（+节点）、`btnClearAllNodes`（清空）、`btnRegion`（分区）、`btnDoExport`（导出 JSON）、`btnDoImport`（导入 JSON）、`btnExportPNG`（导出 PNG）、`btnCenterCanvas`（居中）、`btnShowSettings`（设置）、`sidebarReadOnlyBtn`（只读）、`undoBtn` / `redoBtn`、`btnLangZh` / `btnLangEn`、`btnResetKeybinds`。
+**工具栏按钮**：`btnAddNode`（+节点）、`btnClearAllNodes`（清空）、`btnRegion`（分区）、`btnAlignNodes`（高度对齐，时序图专有）、`btnBox`（框选）、`btnMultiSelect`（多选模式）、`btnModeToggle`（切换节点图 / 时序图）、`btnDoExport`（导出 JSON）、`btnDoImport`（导入 JSON）、`btnExportPNG`（导出 PNG）、`btnCenterCanvas`（居中 / 适应视图）、`btnShowSettings`（设置）、`sidebarReadOnlyBtn`（只读）、`undoBtn` / `redoBtn`、`btnLangZh` / `btnLangEn`、`btnResetKeybinds`。
 
 分区创建入口：顶栏「分区」按钮，或快捷键 `Region`（默认 `Shift+R`），或在画布空白处按住 `Alt` 拖拽。
 
@@ -513,8 +517,9 @@ App._clearHighlight();
 | 界面 | 触发方式 | 相关元素 |
 |---|---|---|
 | 节点属性模态框（标签/描述/颜色） | `App.openNodeModal(id)`，或双击节点 / 右键「属性」 | `modal`、`mLabel`、`mDesc`、`mTitle`、`mColors`、`mColorWheel`、`btnSaveModal`、`btnCloseModal` |
-| 自定义色轮选择器 | `App.openCustomPicker(cb, hex)`，或节点模态框内选自定义 | `cpModal`、`cpModalBox`、`gPanelWheel`、`btnCancelPicker`、`btnConfirmColor` |
-| 右键菜单 | `App.showCtx(x, y, nodeId, connId, target)` | `ctx` 及 `ctxProps/ctxEdit/ctxDup/ctxMirror/ctxResize/ctxResetSize/ctxCurveDrag/ctxResetCurve/ctxDel`；分区上右键另有 `ctxRegionMove`、`ctxRegionResize` |
+| 自定义色轮选择器 | `App.openCustomPicker(initHex, onConfirm)`（**先色值后回调**），或节点模态框内选自定义 | `cpModal`、`cpModalBox`、`gPanelWheel`、`btnCancelPicker`、`btnConfirmColor` |
+| 连线属性模态框（标签 / 线型 / 颜色） | `App.openConnProps()`，或连线右键「属性」 | `connModal`、`btnSaveConnModal`、`btnCloseConnModal` |
+| 右键菜单 | `App.showCtx(x, y, target)`，`target` 为 `{nodeId?, connId?, regionId?, editTarget?, pin?, lifeNodeId?}` | `ctx` 及 `ctxProps/ctxEdit/ctxDup/ctxMirror/ctxResize/ctxResetSize/ctxCurve/ctxResetCurve/ctxDel/ctxHl/ctxSeqMove/ctxSeqDash/ctxLifeColor`；分区上右键另有 `ctxRegionMove`、`ctxRegionResize` |
 | 设置面板 | `App.showSettings()` | `settingsModal`、`settingsBtns`、`setSnapNodes`、`setSnapSize`、`setSnapRegionPos`、`setSnapRegionSize`、`btnResetSnap`（重置对齐设置，调 `_resetSnapSettings()`）、`genColorDropdown`、`genColorPanel`、`genColorTrigger`、`gColorDots` |
 | 分区属性模态框（名称/颜色） | `App.openRegionModal(id)`，或分区上右键「属性」 | `regionModal`、`regionModalBox`、`rmLabel`、`rmColors`、`btnSaveRegionModal`、`btnCloseRegionModal` |
 | 节点标题/描述内联编辑 | `App.inlineEdit('nodeTitle'\|'nodeDesc', id)` | `inlineEdit`、`inlineInp`、`inlineTa` |
