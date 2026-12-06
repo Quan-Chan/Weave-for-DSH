@@ -53,6 +53,9 @@ rmSync(staged, { recursive: true, force: true })
 for (const dir of ['lib', 'skills', 'assets']) {
   cpSync(path.join(repo, dir), path.join(staged, dir), { recursive: true })
 }
+// package.json travels with the staged copy: it carries "type": "module", and
+// without it Node resolves lib/index.js as CommonJS and the ESM import fails.
+cpSync(path.join(repo, 'package.json'), path.join(staged, 'package.json'))
 
 const mod = await import(pathToFileURL(path.join(staged, 'lib', 'index.js')).href)
 check('module exports name', mod.name === 'weave', mod.name)

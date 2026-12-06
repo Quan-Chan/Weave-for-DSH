@@ -6,7 +6,15 @@ const puppeteer = require('puppeteer-core');
 const REPO = path.resolve(__dirname, '..');
 const HTML = path.join(REPO, 'assets', 'Weave.html');
 const CLIENT = path.join(REPO, 'lib', 'client.js');
-const CHROME = 'C:/Users/wsaasw/.cache/puppeteer/chrome/win64-155.0.8059.84/chrome-win64/chrome.exe';
+// Browser binary: WEAVE_CHROME overrides. Default probes the usual Chromium
+// installs so the test runs on machines other than the one it was written on.
+const CHROME = process.env.WEAVE_CHROME || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+].find(p => fs.existsSync(p));
+if (!CHROME) throw new Error('bridge.test: no browser found — set WEAVE_CHROME to a Chrome/Chromium binary');
 
 const html = fs.readFileSync(HTML, 'utf8');
 const clientSrc = fs.readFileSync(CLIENT, 'utf8');

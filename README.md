@@ -18,7 +18,7 @@
 - **`weave` AI 工具** — AI 可直接操控画布，见下文
 - **AI 教学 skill 与文档** — 内置 [skills/weave/SKILL.md](skills/weave/SKILL.md) 与 [docs/weave-api.md](docs/weave-api.md)；skill 在插件 `apply` 时以运行时技能（`source: 'plugin'`）注册，装好即可用，无需手动复制
 
-**Harness 兼容性** — 声明并验证到 DeepSeek Harness `0.2.1-rc.5`。`peerDependencies` 按历次验证过的版本逐段累加，harness 启动时的插件兼容性预检直接拿运行时版本比对这串范围。
+**Harness 兼容性** — 声明并验证到 DeepSeek Harness `0.2.2-rc.5`。`peerDependencies` 按历次验证过的版本逐段累加，harness 启动时的插件兼容性预检直接拿运行时版本比对这串范围。
 
 安装（声明了 `dsh.bundle` 的组合包，一条命令装进 Web profile）：
 
