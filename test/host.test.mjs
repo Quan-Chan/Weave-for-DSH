@@ -10,7 +10,7 @@
 // import of "@deepseek-ai/dsh-tools" resolves) and exercised from there.
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -100,7 +100,15 @@ check('tool param code is required', Array.isArray(schema?.required) && schema.r
 const res = { writeHead: () => {}, end: (body) => { res.body = body } }
 routes[0].handler({}, res)
 check('route serves Weave.html', typeof res.body === 'string' && res.body.includes('Weave'), res.body?.length)
-check('served asset is v2.0.3', typeof res.body === 'string' && res.body.includes('v2.0.3'), res.body?.includes('v2.0.3'))
+// The bundled editor carries its own version string in the about panel. Read it
+// out of the served body and compare against the asset on disk rather than
+// pinning a literal here — the bundle is upgraded independently of this test.
+const servedVersion = /data-i18n="about\.version"[^>]*>[^<]*<\/label>\s*<span>(v[\d.]+)<\/span>/.exec(res.body ?? '')?.[1]
+const assetVersion = /data-i18n="about\.version"[^>]*>[^<]*<\/label>\s*<span>(v[\d.]+)<\/span>/.exec(
+  readFileSync(path.join(repo, 'assets', 'Weave.html'), 'utf8'),
+)?.[1]
+check('served asset carries an editor version', !!servedVersion, servedVersion)
+check('served asset matches the on-disk bundle', servedVersion === assetVersion, `${servedVersion} vs ${assetVersion}`)
 
 // --- 6. take/submit round trip ---
 const take = handlers.get('/weave')

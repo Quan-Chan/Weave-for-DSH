@@ -938,7 +938,7 @@ body.touch #ctx{min-width:150px}
           <div class="about-content">
             <div class="about-icon" id="aboutSigma" role="button" tabindex="0" data-i18n-title="about.sigmaTip" title="千万不要点"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M 16.69 5.44 L 7.31 5.44 L 12 12 L 7.31 18.56 L 16.69 18.56"/></svg></div>
             <div class="about-row"><label data-i18n="about.appName">软件名称</label><span>Weave</span></div>
-            <div class="about-row"><label data-i18n="about.version">版本号</label><span>v2.0.3</span></div>
+            <div class="about-row"><label data-i18n="about.version">版本号</label><span>v2.0.5</span></div>
             <div class="about-row"><label data-i18n="about.projectUrl">项目地址</label><a href="https://github.com/Quan-Chan/Weave" target="_blank">https://github.com/Quan-Chan/Weave</a></div>
             <div class="about-row"><label data-i18n="about.devHome">开发者主页</label><a href="https://github.com/Quan-Chan" target="_blank">https://github.com/Quan-Chan</a></div>
           </div>
@@ -1076,12 +1076,44 @@ body.touch #ctx{min-width:150px}
       - 仅空白画布一路（平移/框选/分区预览，驱动在 M13 尾部 document
         mousemove，不经 _bindDragListeners）需由 _ptrMove 补发 mousemove；
         其余手势各自已接管 pointermove，补发会造成重复位移。
+      - 网格视图签名 _gridView 记录画布元素、设备像素比、容器尺寸、panX/panY 与 scale，
+        文档编辑不改变这些量，故 _drawGrid 跳过重绘；视图变化或骨架换掉画布元素时重绘。
+      - 幂等写入（Weave.Util.setAttr/setText/setHtml/setStyle）以当前 DOM 值为比较对象，
+        重复渲染不写相同值；内联编辑等外部改动由比较检出并写回。
+      - 分区几何由 applyViewTransform 重建；时序线与连接点仍由 _doRenderLines 每帧重建。
+        renderCanvas 不再单独调用 _renderRegions / _renderSeqLifelines / _renderSeqPins。
+      - 连线几何一站计算：_doRenderLines 主扫描为视口剔除算出的 _getConnGeometry
+        结果传给 _renderConnection，经 _buildLinePathFromGeo 复用；导出等没有现成
+        几何的路径仍走 _buildLinePath，两条产线输出逐字一致。
+      - 折叠隐藏判定在隐藏集为空时直接返回 false，避免每帧对全部连线与节点做
+        Map 查找；有收起记录时仍由同一份派生缓存判定。
+  - 舞台尺寸由 _refreshContainerCache 统一缓存（初始化 / resize / 布局切换时刷新）；
+  _drawGrid、_viewportCenterWorld、_computeViewport 都读这份缓存。渲染热路径里
+  刚写完 style.transform 就读 clientWidth 会触发全文档强制同步布局。
+  - 缩放与平移可以在同一帧交织（滚轮缩放时拖动画布、触控捏合带平移），
+  连线/分区/时序层必须每帧按当前 scale 精确重建，不得用层 transform 或
+  几何基准缓存替代：平移分支走 _panUpdateConnections 增量路径，不会重建
+  path 的 d，任何「延迟重建」都会让连线端点与画布错位。
+  - 连线输出签名 _connRenderSig 只跳过「本帧输出与上一帧逐字相同」的整条
+  连线渲染，不缓存 d / 几何 / 层 transform，也不改变视口剔除口径；签名覆盖
+  _renderConnection 的全部输入，命中时复查元素仍在 DOM 且 isConnected。
+  - 任何绕过渲染直接改连线 DOM 的入口（hover 加类加粗、内联编辑标签、
+  高亮抬升、删除元素、增量平移渲染、换文档 / 撤销重放）都必须作废签名：
+  作废后下一次渲染走完整写入路径，幂等工具把外部改动写回。清除高亮由
+  _clearHighlight 直接把元素归位，并把 hlConnKeys 置空后重新渲染，签名随之失效。
 
    模块编码规范（改架构时请同步本注释与 test/golden.json）
      1. App 方法一律用简写 method(){} 定义在模块的 Object.assign 块中，禁止箭头函数
         （模块块内箭头函数会捕获错误 this）
      2. 新增方法 = 在对应模块的 Object.assign 块里加一条 + 更新本清单
      3. 纯函数优先放入 Weave.* 命名空间（M01），不要在 App 上堆工具
+     4. 整层新建元素先收集到 DocumentFragment，循环结束后一次插入所属层
+     5. 渲染路径的重复写入走 Weave.Util 的幂等工具，值与当前 DOM 值相同时不写入；
+        整层清空用 clear，自定义属性用 setCssVar
+     6. 同一条连线的几何一次算好向下传递，不在下游重复计算
+  7. 舞台尺寸只读 _cachedCW/_cachedCH（初始化 / resize / 布局切换刷新）；
+     几何生成用 this.scale，不引入第二套缩放基准
+  8. 新增渲染缓存的签名用复用缓冲区逐字段比较，不构造长字符串
    ══════════════════════════════════════════════════════════════════════ */
 
 /* ══ M01 · 常量与工具 ──────────────────────────────────────────────────
@@ -1196,7 +1228,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const GRID_MINOR_COLOR = 'rgba(200,204,213,0.35)';
 const GRID_MAJOR_COLOR = 'rgba(200,204,213,0.6)';
 /*translate() 字符串构造器——凡世界/平移坐标落到 el.style.transform 的位置均使用它。单一来源保证格式一致。*/
-const T = (x, y) => 'translate(' + x + 'px,' + y + 'px)';
+//逗号后带空格：与浏览器读回 el.style.transform 时的序列化形式一致，
+//使 Weave.Util.setStyle 的比较能在重复渲染中命中（见 M01 幂等 DOM 写入）。
+const T = (x, y) => 'translate(' + x + 'px, ' + y + 'px)';
 //共享的调整大小手柄标记：由 _renderNodes 为每个节点注入一次
 //（保留于此，使 _syncResizeHandles 中的防御性重注入与
 //模板不会发生漂移）。
@@ -1338,7 +1372,6 @@ const I18N = {
     'misc.color.blue': '蓝色', 'misc.color.cyan': '青色', 'misc.color.green': '绿色',
     'misc.color.yellow': '黄色', 'misc.color.orange': '橙色',
     'misc.untitled': '未命名', 'misc.dblClickEdit': '双击编辑',
-    'misc.copySuffix': '{label} 副本',
     // 确认框
     'confirm.clearAll': '将清空页面节点信息，是否继续？',
     // Σ 彩蛋（startEasterEgg）
@@ -1458,7 +1491,6 @@ const I18N = {
     'misc.color.blue': 'Blue', 'misc.color.cyan': 'Cyan', 'misc.color.green': 'Green',
     'misc.color.yellow': 'Yellow', 'misc.color.orange': 'Orange',
     'misc.untitled': 'Untitled', 'misc.dblClickEdit': 'Double-click to edit',
-    'misc.copySuffix': '{label} copy',
     'confirm.clearAll': 'This will clear all nodes, connections and regions. Continue?',
     'egg.hint': 'Click me', 'egg.toast': 'Σ spit out a node!', 'egg.desc': 'A node spat out by Σ'
   }
@@ -1473,9 +1505,11 @@ Weave.Util = {
   /* ── 通用工具 ── */
   escapeHtml(text) {
     if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    //输出与浏览器 textContent → innerHTML 的序列化逐字一致：& < > 及不换行空格
+    //分别写成 &amp; &lt; &gt; &nbsp;，其余字符（含引号）保持原样。
+    //纯字符串替换使重复渲染不再为每个节点创建临时 div 并写 DOM。
+    return String(text).replace(/[&<>\u00a0]/g, ch =>
+      ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '&nbsp;');
   },
   //把任意字符串包成 CSS 属性选择器的引号值：id / key 可能来自导入的存档
   //（含引号、反斜杠、方括号等选择器元字符），直接拼接会让 querySelector
@@ -1483,6 +1517,35 @@ Weave.Util = {
   //无法表示的字符（如 NUL）退化为不匹配而不是崩溃。
   attrQuote(value) {
     return '"' + CSS.escape(String(value)) + '"';
+  },
+  /* ── 幂等 DOM 写入 ──
+     渲染路径会对同一批元素反复写入相同的值。属性、文本与 HTML 的重复写入
+     会使样式与布局失效；这组工具先与浏览器当前值比较，值相同则直接返回。
+     比较对象是当前 DOM 值而非上一次写入的缓存值，因此内联编辑等外部改动
+     会被检出并写回，渲染结果与原逐次写入一致。 */
+  setAttr(el, name, value) {
+    const v = String(value);
+    if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+  },
+  setText(el, text) {
+    const v = String(text);
+    if (el.textContent !== v) el.textContent = v;
+  },
+  setHtml(el, html) {
+    const v = String(html);
+    if (el.innerHTML !== v) el.innerHTML = v;
+  },
+  setStyle(el, prop, value) {
+    if (el.style[prop] !== value) el.style[prop] = value;
+  },
+  //自定义属性（--foo）走 property 接口，命名属性访问不到，故单独一条。
+  setCssVar(el, name, value) {
+    if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
+  },
+  //整层清空：已为空时不写入。非时序图模式下时序线/连接点层每帧都是空的，
+  //无条件写 textContent 会让这些 SVG 反复失效。
+  clear(el) {
+    if (el && el.hasChildNodes()) el.textContent = '';
   },
   /* ── PNG 文本块（iTXt）编解码 ──
      导出的 PNG 把当前文档的存档 JSON 写进图片自身（keyword
@@ -2138,10 +2201,17 @@ Weave.Geom = {
   //（输出端，取自源节点）与 baseInX（输入端，取自目标节点）
   //两个独立参数——两端镜像状态可能不同，必须分别传入。
   connArrows(fromOut, toIn, cp, s, hex, baseOutX, baseInX) {
-    const GAP = 8.5, LEN = 9, HALF = 4.2;
     const p0 = fromOut, p3 = toIn;
     const p1 = { x: fromOut.x + cp.c1x, y: fromOut.y + cp.c1y };
     const p2 = { x: toIn.x + cp.c2x, y: toIn.y + cp.c2y };
+    return this.connArrowsFromParts(
+      this.connArrowParts(p0, p1, p2, p3, baseOutX, baseInX), s, hex);
+  },
+  /*曲线采样段：只依赖世界坐标的 4 个控制点与两端箭头基方向，
+    与缩放 s、颜色 hex 完全无关。拆分出来供实时渲染按 conn.id 缓存，
+    connArrows 与导出路径的输出保持逐字一致。*/
+  connArrowParts(p0, p1, p2, p3, baseOutX, baseInX) {
+    const GAP = 8.5, LEN = 9, HALF = 4.2;
     //只对曲线采样一次；所有锚点共用这条折线（这是
     //文件中热度最高的数值路径——每条可见连线在每次渲染时
     //都会重新计算它，因此对每个锚点分别重新采样约需 6 倍工作量）。
@@ -2190,15 +2260,19 @@ Weave.Geom = {
     const vIn = iDir || { x: baseInX, y: 0 };
     const iTip = shortLine ? mid : (iTipArc || mid);
     const iBase = shortLine ? mid : (iBaseArc || mid);
+    return { oTip, oBase, iTip, iBase, vOut, vIn, LEN, HALF };
+  },
+  //把采样段按当前缩放与颜色展开为完整箭头几何（含 SVG path d）。
+  connArrowsFromParts(parts, s, hex) {
     return {
-      dOut: Weave.Geom.arrowShapeD(oTip.x, oTip.y, vOut.x, vOut.y, LEN, HALF, s),
-      dIn: Weave.Geom.arrowShapeD(iTip.x, iTip.y, vIn.x, vIn.y, LEN, HALF, s),
-      outTipX: oTip.x, outTipY: oTip.y,
-      inTipX: iTip.x, inTipY: iTip.y,
-      vOut, vIn,
+      dOut: Weave.Geom.arrowShapeD(parts.oTip.x, parts.oTip.y, parts.vOut.x, parts.vOut.y, parts.LEN, parts.HALF, s),
+      dIn: Weave.Geom.arrowShapeD(parts.iTip.x, parts.iTip.y, parts.vIn.x, parts.vIn.y, parts.LEN, parts.HALF, s),
+      outTipX: parts.oTip.x, outTipY: parts.oTip.y,
+      inTipX: parts.iTip.x, inTipY: parts.iTip.y,
+      vOut: parts.vOut, vIn: parts.vIn,
       //导出（legacy 画布路径）复刻实时箭头形状所需的一等比参数：
       //drawExportArrow 直接使用它们，避免两处尺寸漂移。
-      arrowLen: LEN, arrowHalf: HALF,
+      arrowLen: parts.LEN, arrowHalf: parts.HALF,
       strokeW: Math.max(1.5 * s, 0.75),
       hex
     };
@@ -2312,8 +2386,27 @@ const App = window.App = {
   _canvasHistoryMax: 50,
   _linesRaf: null,
   _renderFilter: null,
+  /*连线输出签名：connKey → 上一帧渲染输入的指纹。视图不变时，_renderConnection
+    的写入全部是重复写入。签名命中且元素仍在 DOM 就整条跳过；任何绕过渲染
+    改连线 DOM 的入口（hover / 内联编辑 / 高亮抬升 / 删除 / 换文档）都作废签名，
+    使下一次渲染走完整路径，幂等写入照常把外部改动写回。*/
+  _connRenderSig: null,
+  /*签名比较的复用缓冲区（26 个槽位）；命中帧零分配。*/
+  _connSigBuf: null,
+  /*网格视图签名：记录上次绘制网格时的画布元素、设备像素比、容器尺寸与
+    panX/panY/scale。文档编辑不改变这些量，故 _drawGrid 跳过重绘。*/
+  _gridView: null,
   /*用于增量平移渲染的空间网格分块索引*/
   _cellSize: 500,
+  /*_buildSpatialIndex 的输入指纹：数据未变时跳过重建 4 个 Map。
+    _doRenderLines 与 _postRenderUpdate 都会调用它，纯视图变化下一帧
+    会重复建一份完全相同的索引。指纹逐字段比较，正确性与每次重建一致。*/
+  _spatialSig: null,
+  _spatialSigBuf: null,
+  /*箭头曲线采样缓存：conn.id → {输入签名, parts}。
+    采样只依赖世界坐标的 4 个控制点与两端箭头基方向，与 scale 无关，
+    因此缩放帧也能命中；签名为正确性的唯一依据。*/
+  _connArrowPartsCache: null,
   _nodeCells: null,
   /*反向查找：nodeId → cellKey；由 _buildSpatialIndex 重建*/
   _nodeCellMap: null,
@@ -2726,13 +2819,18 @@ Object.assign(App, {
   _collapseDerivedData() {
     return this._collapseDerived || this._rebuildCollapseDerived();
   },
-  //节点是否被任意收起记录的隐藏集收下（并集语义）
+  //节点是否被任意收起记录的隐藏集收下（并集语义）。
+  //渲染热路径每帧会为每条连线、每个节点调用一次；文档没有收起记录时
+  //隐藏集为空，直接短路掉 Map 查找（结果同样是 false）。
   _isCollapseHidden(id) {
-    return this._collapseDerivedData().hiddenIds.has(id);
+    const hidden = this._collapseDerivedData().hiddenIds;
+    return hidden.size > 0 && hidden.has(id);
   },
-  //连线是否因任一端点被收起而隐藏
+  //连线是否因任一端点被收起而隐藏。空隐藏集时一次取缓存即返回，
+  //不再走两次 _isCollapseHidden。
   _isConnectionCollapseHidden(conn) {
-    return this._isCollapseHidden(conn.from) || this._isCollapseHidden(conn.to);
+    const hidden = this._collapseDerivedData().hiddenIds;
+    return hidden.size > 0 && (hidden.has(conn.from) || hidden.has(conn.to));
   },
   //输出连接点是否可收起/展开：已有收起记录（+ 徽标），或闭包非空且无多父
   //冲突（− 徽标）。多父冲突节点不出徽标（不提供任何动作）。
@@ -3098,6 +3196,7 @@ Object.assign(App, {
     const to = this._modeStore[next];
     this.canvasState = to.state;
     this.canvasHistoryIndex = to.historyIndex;
+    this._clearConnRenderSigs();
     if (to.viewport) { this.panX = to.viewport.panX; this.panY = to.viewport.panY; this.scale = to.viewport.scale; }
     //换文档 = 拓扑全变：派生缓存、选区、瞬态编辑与在途手势的清理
     //与导入提交（_commitSerialized）同一套。
@@ -3208,23 +3307,31 @@ Object.assign(App, {
     this._connOffsCache = null;
     this._nodeByIdCache = null;
     this._collapseDerived = null;
-    const snapshot = {
-      nodes: structuredClone(this.canvasState.nodes),
-      connections: structuredClone(this.canvasState.connections),
-      regions: structuredClone(this.canvasState.regions)
-    };
     const cur = this.canvasHistoryIndex >= 0 ? this.canvasState.history[this.canvasHistoryIndex] : null;
+    //空操作判定直接用当前文档与历史指针比较，先不克隆：文档是纯 JSON 数据，
+    //structuredClone 不改变 JSON.stringify 的结果，因此比较结论一致，而大量
+    //无条件保存（打开编辑又取消、模态框无改动地保存）可省去三次深拷贝。
+    const live = {
+      nodes: this.canvasState.nodes,
+      connections: this.canvasState.connections,
+      regions: this.canvasState.regions
+    };
     //O(1) 快速路径：添加/删除操作总会改变数组长度，
     //因此长度不匹配即可证明发生了真实变更，无需序列化。
     const changed = !cur ||
-      cur.nodes.length !== snapshot.nodes.length ||
-      cur.connections.length !== snapshot.connections.length ||
-      cur.regions.length !== snapshot.regions.length ||
-      JSON.stringify(cur) !== JSON.stringify(snapshot);
+      cur.nodes.length !== live.nodes.length ||
+      cur.connections.length !== live.connections.length ||
+      cur.regions.length !== live.regions.length ||
+      JSON.stringify(cur) !== JSON.stringify(live);
     if (!changed) {
       this.saveCanvas();
       return;
     }
+    const snapshot = {
+      nodes: structuredClone(live.nodes),
+      connections: structuredClone(live.connections),
+      regions: structuredClone(live.regions)
+    };
     if (this.canvasHistoryIndex < this.canvasState.history.length - 1) this.canvasState.history = this.canvasState.history.slice(0, this.canvasHistoryIndex + 1);
     this.canvasState.history.push(snapshot);
     if (this.canvasState.history.length > this._canvasHistoryMax) this.canvasState.history.shift();
@@ -3419,6 +3526,7 @@ Object.assign(App, {
   //重建临时选区/层叠顺序。（与导入路径 _loadFromData 不同，
   //后者解析外部存档文件。）
   _restoreCanvasSnapshot(snapshot) {
+    this._clearConnRenderSigs();
     //撤销/重做会整体换掉文档：在途的时序吸附动画与"调整位置"模式一并收掉，
     //否则动画的后续帧会往新数据上写旧高度。
     this._cancelSeqAnim();
@@ -3761,6 +3869,7 @@ Object.assign(App, {
   //  存档跑两次全量校验；这里不再单设包装方法。）
   _commitSerialized(prepared, opts) {
     opts = opts || {};
+    this._clearConnRenderSigs();
     //导入会整体换掉文档：在途的时序吸附动画与"调整位置"模式一并收掉。
     this._cancelSeqAnim();
     this._seqMoveState = null;
@@ -3809,6 +3918,9 @@ Object.assign(App, {
   },
 
   _loadFromData(d) {
+    //换文档时丢弃旧连线的箭头采样缓存（签名足以保证正确性，这里只为内存）。
+    this._connArrowPartsCache = null;
+    this._clearConnRenderSigs();
     if (this.readOnly) { this.showToast(this.t('toast.readonlyImport'), 'warning'); return false; }
     //准备只跑一次：它同时回答"能不能导入"与"该落进哪份文档"。校验不通过时
     //切换模式这一步不该发生，否则用户会停在一个空白的另一模式文档里。
@@ -4086,8 +4198,11 @@ Object.assign(App, {
   },
   _viewportCenterWorld() {
     const c = this._getEl('canvasStage');
-    if (!c || c.clientWidth === 0) return { x: WORLD_CENTER_X, y: WORLD_CENTER_Y };
-    return { x: (-this.panX + c.clientWidth / 2) / this.scale, y: (-this.panY + c.clientHeight / 2) / this.scale };
+    if (!c) return { x: WORLD_CENTER_X, y: WORLD_CENTER_Y };
+    //与 _drawGrid / _computeViewport 共用容器尺寸缓存，避免每帧强制布局。
+    const cw = this._cachedCW || c.clientWidth, ch = this._cachedCH || c.clientHeight;
+    if (cw === 0) return { x: WORLD_CENTER_X, y: WORLD_CENTER_Y };
+    return { x: (-this.panX + cw / 2) / this.scale, y: (-this.panY + ch / 2) / this.scale };
   },
   //通用网格描线器（strokeGridLines）已下沉至 Weave.Util（M01）。
   _computeViewport() {
@@ -4168,13 +4283,26 @@ Object.assign(App, {
     if (!cvs) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const cw = container.clientWidth;
-    const ch = container.clientHeight;
+    //容器尺寸只在初始化 / 窗口 resize / 布局切换时改变，由
+    //_refreshContainerCache 统一缓存（_computeViewport 也读同一份）。
+    //缩放热路径里直接读 clientWidth 会在刚写完 style.transform 之后触发
+    //全文档强制同步布局，大文档下每帧要花数十毫秒；这里只读缓存，
+    //缓存尚未建立（布局未完成）时才回退读一次，保留"下次重试"语义。
+    const cw = this._cachedCW || container.clientWidth;
+    const ch = this._cachedCH || container.clientHeight;
     if (cw === 0 || ch === 0) return;  //容器尚未完成布局——将在下次调用时重试
 
     const bufW = Math.round(cw * dpr);
     const bufH = Math.round(ch * dpr);
     if (cvs.width !== bufW || cvs.height !== bufH) { cvs.width = bufW; cvs.height = bufH; }
+
+    //网格像素只由视图参数与画布尺寸决定，与文档内容无关。文档编辑走
+    //renderCanvas 时视图未变，跳过重绘；平移、缩放、容器尺寸、设备像素比
+    //或画布元素本身（骨架重建会换掉 canvas）变化时才重画。
+    const gv = this._gridView;
+    if (gv && gv.el === cvs && gv.dpr === dpr && gv.cw === cw && gv.ch === ch &&
+        gv.panX === this.panX && gv.panY === this.panY && gv.scale === this.scale) return;
+    this._gridView = { el: cvs, dpr, cw, ch, panX: this.panX, panY: this.panY, scale: this.scale };
 
     const ctx = cvs.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4205,9 +4333,9 @@ Object.assign(App, {
     const elX = this._getEl('coordX');
     const elY = this._getEl('coordY');
     const elZ = this._getEl('coordZ');
-    if (elX && document.activeElement !== elX) elX.textContent = guX;
-    if (elY && document.activeElement !== elY) elY.textContent = guY;
-    if (elZ && document.activeElement !== elZ) elZ.textContent = zp + '%';
+    if (elX && document.activeElement !== elX) Weave.Util.setText(elX, String(guX));
+    if (elY && document.activeElement !== elY) Weave.Util.setText(elY, String(guY));
+    if (elZ && document.activeElement !== elZ) Weave.Util.setText(elZ, zp + '%');
   },
 
   _initCoordEditable() {
@@ -4355,11 +4483,18 @@ Object.assign(App, {
     if (!this._zOrderDirty) return;
     const nodesContainer = this._getEl('canvasNodes');
     if (nodesContainer) {
+      //按当前所属层分组：高亮期间被抬起的节点位于 #nodeLayerHl，分层重排
+      //不会把它们移回主层。每组用一个 fragment 按 z 序收集后一次插入，
+      //替代逐节点的 appendChild。
+      const byLayer = new Map();
       for (const id of this._nodeZOrder) {
         const zel = this._nodeElMap.get(id);
-        //在当前所属层内重排（高亮期间被抬起的节点位于 #nodeLayerHl）
-        if (zel) (zel.parentNode || nodesContainer).appendChild(zel);
+        if (!zel) continue;
+        const layer = zel.parentNode || nodesContainer;
+        if (!byLayer.has(layer)) byLayer.set(layer, document.createDocumentFragment());
+        byLayer.get(layer).appendChild(zel);
       }
+      byLayer.forEach((frag, layer) => layer.appendChild(frag));
     }
     this._zOrderDirty = false;
   },
@@ -4501,7 +4636,8 @@ Object.assign(App, {
       if (!el) continue;
       if (typeof node.x !== 'number' || isNaN(node.x)) node.x = WORLD_CENTER_X;
       if (typeof node.y !== 'number' || isNaN(node.y)) node.y = WORLD_CENTER_Y;
-      el.style.transform = T(node.x, node.y);
+      //平移与缩放不改变世界坐标，重复渲染时 transform 值不变，跳过写入。
+      Weave.Util.setStyle(el, 'transform', T(node.x, node.y));
     }
   },
 
@@ -4554,6 +4690,13 @@ Object.assign(App, {
       nodesContainer = this._getEl('canvasNodes');
       this._nodeElMap.clear();
       this._nodeZOrder = [];
+      //骨架整体重建后，旧骨架里的连线元素已脱离文档。连线映射与渲染签名
+      //必须一并丢弃，否则签名命中会跳过重建，连线层留空。
+      this._visPathByKey = null;
+      this._hitPathByKey = null;
+      this._labelByKey = null;
+      this._arrowPathByKey = null;
+      this._clearConnRenderSigs();
       //新建的骨架不带画布模式类。启动时 _applyModeChrome 会先于首次
       //renderCanvas 执行（那时骨架还不存在），因此在这里按当前模式补一次，
       //否则刷新回时序图模式后连接点定位规则不会生效。
@@ -4570,6 +4713,9 @@ Object.assign(App, {
   _renderNodes() {
     const nodesContainer = this._getEl('canvasNodes');
     if (!nodesContainer) return;
+    //新建节点先挂到 fragment，循环结束后一次插入所属层：逐个 appendChild
+    //会让每层插入都触发样式失效。已有节点保持原父层（高亮抬升层）不动。
+    const freshNodes = document.createDocumentFragment();
 
     this.canvasState.nodes.forEach(node => {
       let nodeEl = this._nodeElMap.get(node.id);
@@ -4602,11 +4748,14 @@ Object.assign(App, {
 
         this._bindNodeEvents(nodeEl, node.id);
         this._nodeElMap.set(node.id, nodeEl);
-        (this._getEl('nodeLayerMain') || nodesContainer).appendChild(nodeEl);
+        freshNodes.appendChild(nodeEl);
       }
 
       this._updateNodeAppearance(nodeEl, node);
     });
+    if (freshNodes.childNodes.length) {
+      (this._getEl('nodeLayerMain') || nodesContainer).appendChild(freshNodes);
+    }
   },
 
   //每个节点都是统一的可调整大小节点，因此需确保 4 个角
@@ -4632,10 +4781,11 @@ Object.assign(App, {
   //在默认 170×80 下：(80−34−14)/14.85 = 2 行。
   _applyNodeSize(nodeEl, n) {
     const { w, h } = Weave.Geom.getNodeSize(n);
-    nodeEl.style.width = w + 'px';
-    nodeEl.style.height = h + 'px';
+    Weave.Util.setStyle(nodeEl, 'width', w + 'px');
+    Weave.Util.setStyle(nodeEl, 'height', h + 'px');
+    //自定义属性同样先比较：节点尺寸未变时重复渲染不写 --clamp。
     const clamp = Weave.Geom.getNodeClamp(h);
-    if (nodeEl._val) nodeEl._val.style.setProperty('--clamp', String(clamp));
+    if (nodeEl._val) Weave.Util.setCssVar(nodeEl._val, '--clamp', String(clamp));
   },
 
   _hideResizeHandles() {
@@ -4651,40 +4801,47 @@ Object.assign(App, {
   _updateNodeAppearance(nodeEl, node) {
     //className 在此重建，因此需重新追加 'resizing' 标志和
     //'mirrored' 类——否则任何渲染都会将它们清掉。
-    nodeEl.className = 'node' + (node.mirrored ? ' mirrored' : '') + (this._nodeIsSel(node.id) ? ' selected' : '') + (this.dragState && this.dragState.nodeId === node.id ? ' dragging' : '') + (nodeEl.classList.contains('resizing') ? ' resizing' : '') + (this._isCollapseHidden(node.id) ? ' collapse-hidden' : '');
+    //写入统一走幂等工具：值与当前 DOM 值相同时不写入，外部改动
+    //（内联编辑、悬停冻结等临时类）仍会被检出并覆盖。
+    const nodeCls = 'node' + (node.mirrored ? ' mirrored' : '') + (this._nodeIsSel(node.id) ? ' selected' : '') + (this.dragState && this.dragState.nodeId === node.id ? ' dragging' : '') + (nodeEl.classList.contains('resizing') ? ' resizing' : '') + (this._isCollapseHidden(node.id) ? ' collapse-hidden' : '');
+    Weave.Util.setAttr(nodeEl, 'class', nodeCls);
 
     this._syncResizeHandles(nodeEl, node.id);
     this._applyNodeSize(nodeEl, node);
 
     const rc = this._resolveColor(node.color);
     const isPreset = rc.isPreset;
+    //自定义色才需要内联渐变、描边与徽标色；预设色一律清空。
+    //统一走幂等写入：清空后读回仍是空串，重复渲染不再让样式失效。
+    const hdrBg = isPreset ? '' : 'linear-gradient(135deg,' + rc.hex + ',' + rc.shadeHex + ')';
+    const hdrShadow = isPreset ? '' : '0 1px 3px rgba(0,0,0,.35)';
+    const bdr = isPreset ? '' : rc.hex;
 
-    nodeEl._hdr.className = 'node-header' + (isPreset ? ' h-' + rc.cls : '');
-    nodeEl._hdr.style.background = isPreset ? '' : 'linear-gradient(135deg,' + rc.hex + ',' + rc.shadeHex + ')';
-    nodeEl._hdr.style.textShadow = isPreset ? '' : '0 1px 3px rgba(0,0,0,.35)';
-    nodeEl._hdr.textContent = node.label || this.t('misc.untitled');
+    Weave.Util.setAttr(nodeEl._hdr, 'class', 'node-header' + (isPreset ? ' h-' + rc.cls : ''));
+    Weave.Util.setStyle(nodeEl._hdr, 'background', hdrBg);
+    Weave.Util.setStyle(nodeEl._hdr, 'textShadow', hdrShadow);
+    Weave.Util.setText(nodeEl._hdr, node.label || this.t('misc.untitled'));
 
-    nodeEl._val.innerHTML = node.desc
+    Weave.Util.setHtml(nodeEl._val, node.desc
       ? Weave.Util.escapeHtml(node.desc)
-      : '<span class="node-empty">' + Weave.Util.escapeHtml(this.t('misc.dblClickEdit')) + '</span>';
+      : '<span class="node-empty">' + Weave.Util.escapeHtml(this.t('misc.dblClickEdit')) + '</span>');
 
     const sckCls = 'socket ' + (isPreset ? 's-' + rc.cls + ' ' : '');
-    nodeEl._sckIn.className = sckCls + 'in';
-    nodeEl._sckOut.className = sckCls + 'out';
-    const bdr = isPreset ? '' : rc.hex;
-    nodeEl._sckIn.style.borderColor = bdr;
-    nodeEl._sckOut.style.borderColor = bdr;
-    nodeEl._sckInIn.style.background = bdr;
-    nodeEl._sckOutIn.style.background = bdr;
+    Weave.Util.setAttr(nodeEl._sckIn, 'class', sckCls + 'in');
+    Weave.Util.setAttr(nodeEl._sckOut, 'class', sckCls + 'out');
+    Weave.Util.setStyle(nodeEl._sckIn, 'borderColor', bdr);
+    Weave.Util.setStyle(nodeEl._sckOut, 'borderColor', bdr);
+    Weave.Util.setStyle(nodeEl._sckInIn, 'background', bdr);
+    Weave.Util.setStyle(nodeEl._sckOutIn, 'background', bdr);
     //输出 socket 的 fold 徽标（−/+）用 SVG 线条 + currentColor 跟随节点色。
-    nodeEl._sckOut.style.color = rc.hex;
+    Weave.Util.setStyle(nodeEl._sckOut, 'color', rc.hex);
     nodeEl._sckIn.dataset.node = node.id;
     nodeEl._sckOut.dataset.node = node.id;
     this._syncFoldBadge(nodeEl, node);
     //被收起记录隐藏的节点整体不渲染。此处只降级为隐藏、绝不恢复显示：
     //display 的"恢复"由 _updateNodeVisibility（视口剔除）统一负责，
     //避免外观更新把视口剔除的状态覆盖回可见。
-    if (this._isCollapseHidden(node.id)) nodeEl.style.display = 'none';
+    if (this._isCollapseHidden(node.id)) Weave.Util.setStyle(nodeEl, 'display', 'none');
     //socket 的左右镜像由 CSS 通过 .node.mirrored 驱动。
   },
 
@@ -4759,9 +4916,8 @@ Object.assign(App, {
     this._clearHighlight();
     this._ensureCanvasSkeleton();
     this._renderNodes();
-    this._renderRegions();
-    this._renderSeqLifelines();
-    this._renderSeqPins();
+    //分区、时序线与连接点的几何预乘 scale，由 _postRenderUpdate →
+    //applyViewTransform 统一重建一次；此处不再重复调用同一组渲染器。
     this._initGlobalEvents();
     this._postRenderUpdate();
     this._finalizeRender();
@@ -4784,9 +4940,11 @@ Object.assign(App, {
   _renderSeqLifelines() {
     const svg = this._getEl('seqSvg');
     if (!svg) return;
-    svg.textContent = '';
+    Weave.Util.clear(svg);
     if (!this._isSeqMode()) return;
     const s = this.scale;
+    //整层元素先收集到 fragment，循环结束后一次插入 SVG。
+    const frag = document.createDocumentFragment();
     //命中线宽与 _findSeqLifeHit 的触控放大倍数保持一致：触屏精度低，
     //手指需要更宽的落点。
     const hitW = Math.max(15 * s, 8) * (this._touchMode ? TOUCH_SOCKET_RADIUS_SCALE : 1);
@@ -4799,7 +4957,7 @@ Object.assign(App, {
         class: 'seq-life', x1: x, y1: y0, x2: x, y2: y1,
         stroke: hex, 'stroke-width': 2.5 * s
       });
-      svg.appendChild(life);
+      frag.appendChild(life);
       const hit = Weave.Util.svgEl('line', {
         class: 'seq-life-hit', x1: x, y1: y0, x2: x, y2: y1, 'stroke-width': hitW
       });
@@ -4810,7 +4968,7 @@ Object.assign(App, {
         ev.preventDefault(); ev.stopPropagation();
         this.showCtx(ev.clientX, ev.clientY, { lifeNodeId: node.id });
       });
-      svg.appendChild(hit);
+      frag.appendChild(hit);
       const handle = this._seqHandleEl(x, y1, s, 'seq-life-handle');
       handle.dataset.seqNodeId = node.id;
       handle.addEventListener('mousedown', ev => this.startSeqLifeDrag(ev, node.id));
@@ -4819,8 +4977,9 @@ Object.assign(App, {
         ev.preventDefault(); ev.stopPropagation();
         this.showCtx(ev.clientX, ev.clientY, { lifeNodeId: node.id });
       });
-      svg.appendChild(handle);
+      frag.appendChild(handle);
     });
+    svg.appendChild(frag);
   },
 
   //时序图的可拖动小把手：统一的"白底小圆角正方形 + accent 描边"样式，
@@ -4846,32 +5005,35 @@ Object.assign(App, {
   _renderSeqPins() {
     const svg = this._getEl('seqPinsSvg');
     if (!svg) return;
-    svg.textContent = '';
+    Weave.Util.clear(svg);
     if (!this._isSeqMode()) return;
     const s = this.scale;
     const self = this;
     const nodeMap = this._getNodeMap();
     const seen = new Set();
     const mv = this._seqMoveState;
+    //整层元素先收集到 fragment，循环结束后一次插入 SVG。
+    const frag = document.createDocumentFragment();
     //断裂预览：连接点是"某个高度上的端点"，同一高度上可能有多条消息共用它，
     //因此先按端点扫一遍——只要该端点上**有任何一条**消息处于断裂状态，这个圆点
     //就跟着一起变红（否则会出现"红线配蓝圆点"，状态读不出来）。先命中的那条决定
     //用哪一档红：同高度共用端点，无法一条消息一种颜色。
+    //一次扫描同时得到断裂颜色表与可见消息列表：端点查找与隐藏判定只做一遍，
+    //第二遍直接复用，避免对 connections 重复遍历。
     const breakingPinHex = new Map();
+    const visible = [];
     this.canvasState.connections.forEach(conn => {
       const fromNode = nodeMap.get(conn.from), toNode = nodeMap.get(conn.to);
       if (!fromNode || !toNode) return;
       if (this._isConnectionCollapseHidden(conn)) return;
+      visible.push({ conn, fromNode, toNode });
       if (!this._seqMsgBreaking(conn, fromNode, toNode)) return;
       const key = conn.from + '@' + this._seqMsgY(conn, fromNode);
       if (!breakingPinHex.has(key)) {
         breakingPinHex.set(key, this._seqBreakHex(this._connLineColor(conn, fromNode).hex));
       }
     });
-    this.canvasState.connections.forEach(conn => {
-      const fromNode = nodeMap.get(conn.from), toNode = nodeMap.get(conn.to);
-      if (!fromNode || !toNode) return;
-      if (this._isConnectionCollapseHidden(conn)) return;
+    visible.forEach(({ conn, fromNode, toNode }) => {
       const y = this._seqMsgY(conn, fromNode);
       //消息的连接点只画在**源端**（公留母去）：源端是消息伸出去的那一头，
       //留一个连接点便于抓取、也保留了"移动该高度上所有消息"的入口；目标端
@@ -4905,13 +5067,13 @@ Object.assign(App, {
         }
         self.startSeqMsgDrag(ev, conn.from);
       });
-      svg.appendChild(pin);
-      svg.appendChild(Weave.Util.svgEl('circle', {
+      frag.appendChild(pin);
+      frag.appendChild(Weave.Util.svgEl('circle', {
         class: 'seq-pin-inner', cx: cx, cy: cy, r: 4 * s, fill: hex
       }));
       //移动模式的高亮圈：画在节点色圆之外，指出"这一个正在等你去拖"。
       if (isTarget) {
-        svg.appendChild(Weave.Util.svgEl('circle', {
+        frag.appendChild(Weave.Util.svgEl('circle', {
           class: 'seq-pin-ring', cx: cx, cy: cy, r: 11 * s, 'stroke-width': 2 * s
         }));
       }
@@ -4930,9 +5092,10 @@ Object.assign(App, {
         //移动模式的连线把手：与"白底小圆角正方形"的通用把手同款（同一份几何）。
         const grip = self._seqHandleEl(hx, hy, s);
         grip.addEventListener('mousedown', function(ev) { self.startSeqConnMoveDrag(ev, conn.id); });
-        svg.appendChild(grip);
+        frag.appendChild(grip);
       });
     }
+    svg.appendChild(frag);
   },
 
   // ── 分区渲染（SVG rect，位于连线层之下）──
@@ -4946,15 +5109,21 @@ Object.assign(App, {
     //_enterRegionLabelEdit 的 finish），与本渲染互相嵌套。这里显式结束
     //会话（无渲染），把保存留给本次重建完成后统一完成。
     this._endRegionLabelEdit(true);
-    svg.textContent = '';
+    Weave.Util.clear(svg);
     const labelLayer = this._getEl('regionLabels');
-    if (labelLayer) labelLayer.textContent = '';
+    Weave.Util.clear(labelLayer);
     const s = this.scale;
     const self = this;
+    //整层的矩形与标签各用一个 fragment 收集，循环结束后一次插入；
+    //逐个 appendChild 会让每次插入都触发样式失效。
+    const rectFrag = document.createDocumentFragment();
+    const labelFrag = document.createDocumentFragment();
     //嵌套渲染顺序：父先画、子后画（子框叠于父框之上）。
     //排序键 = 显式树深度（parentId 链长），稳定排序保持创建序。
+    //深度在排序前一次算好，避免比较器在每对分区上重复走父链。
     const regions = this.canvasState.regions.slice();
-    regions.sort((a, b) => this._regionDepth(a) - this._regionDepth(b));
+    const depthById = new Map(regions.map(r => [r.id, this._regionDepth(r)]));
+    regions.sort((a, b) => depthById.get(a.id) - depthById.get(b.id));
     regions.forEach(r => {
       const rc = this._resolveColor(r.color);
       const hex = rc.hex;
@@ -4972,7 +5141,7 @@ Object.assign(App, {
         'stroke-width': sw
       });
       rect.dataset.regionId = r.id;
-      svg.appendChild(rect);
+      rectFrag.appendChild(rect);
       //调整分区框大小模式的叠加层（与节点 resize 模式同构）：
       //外圈 accent 虚线框 + 四角手柄（白底 accent 描边圆角方块，尺寸随缩放）。
       if (isResize) {
@@ -4985,7 +5154,7 @@ Object.assign(App, {
           'stroke-width': 1.5 * s, 'stroke-dasharray': (5 * s) + ',' + (4 * s)
         });
         dash.style.pointerEvents = 'none';
-        svg.appendChild(dash);
+        rectFrag.appendChild(dash);
         //四角手柄：尺寸 10*s、白底、accent 1.5*s 描边、3*s 圆角（同 .rsz-handle）
         const hs = 5 * s;   //半边长
         const mkHandle = (cx, cy, dir) => {
@@ -5003,7 +5172,7 @@ Object.assign(App, {
             if (this.readOnly) return;
             this._startRegionResizeDrag(ev, r, dir);
           });
-          svg.appendChild(h);
+          rectFrag.appendChild(h);
         };
         mkHandle(x, y, 'nw');
         mkHandle(x + w, y, 'ne');
@@ -5026,7 +5195,7 @@ Object.assign(App, {
       //标签 div 顶边置于矩形顶边下方（glyph 顶部再多让出 ~0.4 字号，
       //使文字整体落在框内上沿，不越出分区范围）。
       labelEl.style.transform = T(x + padX, y + fs * 0.75);
-      if (labelLayer) labelLayer.appendChild(labelEl);
+      labelFrag.appendChild(labelEl);
       //事件：单击/拖拽移动分区；双击 = contenteditable 改名。
       labelEl.addEventListener('mousedown', ev => {
         ev.stopPropagation();
@@ -5137,6 +5306,8 @@ Object.assign(App, {
       rect.addEventListener('dblclick', ev => { ev.stopPropagation(); ev.preventDefault(); });
       rect.addEventListener('contextmenu', onCtx);
     });
+    svg.appendChild(rectFrag);
+    if (labelLayer) labelLayer.appendChild(labelFrag);
   },
   //右键"编辑"（分区）：对分区标签进入原地改名（同双击标签）。
   _beginRegionLabelEdit(regionId) {
@@ -5229,6 +5400,29 @@ Object.assign(App, {
     const svg = this._getEl('regionsSvg');
     if (svg) svg.querySelectorAll('.region-rect.selected').forEach(el => el.classList.remove('selected'));
   },
+  /*── 箭头曲线采样缓存 ──
+      connArrowParts 是纯函数，输入只有世界坐标的 4 个控制点与两端箭头
+      基方向（baseOutX/baseInX），与 scale、颜色都无关，所以缩放帧同样
+      能命中。签名为 10 个数字的逐字段比较，零分配；命中就复用采样结果，
+      只有缩放与颜色在 connArrowsFromParts 里按当前值展开。
+      签名覆盖纯函数的全部输入：节点移动、改控制点、镜像、收起、撤销、
+      导入、模式切换都会让坐标或基方向变化并重算。*/
+  _connArrowPartsCached(k, geo, baseOutX, baseInX) {
+    const fo = geo.fromOut, ti = geo.toIn, cp = geo.cp;
+    const p1x = fo.x + cp.c1x, p1y = fo.y + cp.c1y;
+    const p2x = ti.x + cp.c2x, p2y = ti.y + cp.c2y;
+    const cache = this._connArrowPartsCache || (this._connArrowPartsCache = new Map());
+    let e = cache.get(k);
+    if (e && e.p0x === fo.x && e.p0y === fo.y && e.p1x === p1x && e.p1y === p1y &&
+        e.p2x === p2x && e.p2y === p2y && e.p3x === ti.x && e.p3y === ti.y &&
+        e.bo === baseOutX && e.bi === baseInX) return e.parts;
+    const parts = Weave.Geom.connArrowParts(
+      fo, { x: p1x, y: p1y }, { x: p2x, y: p2y }, ti, baseOutX, baseInX);
+    e = { p0x: fo.x, p0y: fo.y, p1x, p1y, p2x, p2y, p3x: ti.x, p3y: ti.y,
+          bo: baseOutX, bi: baseInX, parts };
+    cache.set(k, e);
+    return parts;
+  },
   //连线的几何一站式处理：socket 锚点 + 控制点
   //（含平行偏移量）。实时渲染、导出、命中测试和
   //内联编辑器都从这单一工具派生曲线，因此
@@ -5258,11 +5452,10 @@ Object.assign(App, {
     if (Number.isFinite(conn.y)) return conn.y;
     return Weave.Geom.seqMsgDefaultY(fromNode);
   },
-  //实时渲染与 PNG 快照重建共用的连线几何：
-  //两种媒介都需要完全相同的路径/颜色/标签计算。返回
-  //同时返回控制点（`cp`），使标签/箭头复用相同的几何。
-  _buildLinePath(conn, fromNode, toNode, s) {
-    const g = this._getConnGeometry(conn, fromNode, toNode);
+  //由已算好的几何生成路径字符串与颜色。_doRenderLines 的主扫描为视口剔除
+  //已经算过一次几何，把结果传到这里，同一条连线就不会再算第二遍。
+  //返回控制点（cp），使标签与箭头复用同一份几何。
+  _buildLinePathFromGeo(conn, fromNode, g, s) {
     const d = Weave.Geom.buildPathFromCp(g.fromOut.x, g.fromOut.y, g.toIn.x, g.toIn.y, g.cp, s);
     //连线颜色：连线自己在属性里设过的 color 优先；没设过时看设置项
     //「连线颜色跟随节点色」——开启取源节点色，关闭用默认线色。
@@ -5273,6 +5466,12 @@ Object.assign(App, {
       pathStyle: rc.isPreset ? '' : 'stroke:' + rc.hex,
       hex: rc.hex
     };
+  },
+  //实时渲染与 PNG 快照重建共用的连线几何：两种媒介都需要完全相同的
+  //路径/颜色/标签计算。没有现成几何时自行算一份再交给 _buildLinePathFromGeo。
+  _buildLinePath(conn, fromNode, toNode, s) {
+    return this._buildLinePathFromGeo(conn, fromNode,
+      this._getConnGeometry(conn, fromNode, toNode), s);
   },
   //连线的实际取色：连线自己在属性里设过的 color 优先；没设过时看设置项
   //「连线颜色跟随节点色」——开启取源节点色，关闭用缺省线色。
@@ -5310,7 +5509,7 @@ Object.assign(App, {
     //这些映射必须在此初始化，否则 _renderConnection 的 .get()
     //会抛出异常——增量平移渲染器可能在任一次完整
     //_doRenderLines 填充它们之前就运行。
-    if (!this._visPathByKey) { this._visPathByKey = new Map(); this._hitPathByKey = new Map(); this._labelByKey = new Map(); this._arrowPathByKey = new Map(); }
+    if (!this._visPathByKey) { this._visPathByKey = new Map(); this._hitPathByKey = new Map(); this._labelByKey = new Map(); this._arrowPathByKey = new Map(); this._clearConnRenderSigs(); }
     this._styleConnLayer(linesGroup, labelsGroup);
     this._hlSyncLiftStyles();
     return { connGroup, linesGroup, labelsGroup };
@@ -5402,6 +5601,9 @@ Object.assign(App, {
     // 悬停 → 将 .hover 镜像到配对元素上（路径 ↔ 标签）。
     // 路径（data-conn-key）与标签（data-ck）共享同一 key。
     const applyHover = on => {
+      //绕过渲染直接改了 class / stroke-width：作废签名，下一次渲染会由
+      //幂等写入把这两项写回（与原版逐次渲染行为一致）。
+      this._clearConnRenderSigs();
       el.classList.toggle('hover', on);
       const svgRoot = el.closest('svg');
       svgRoot.querySelectorAll('[data-conn-key=' + Weave.Util.attrQuote(k) + '], [data-ck=' + Weave.Util.attrQuote(k) + ']').forEach(elem => {
@@ -5417,6 +5619,66 @@ Object.assign(App, {
     };
     el.addEventListener('mouseenter', () => applyHover(true));
     el.addEventListener('mouseleave', () => applyHover(false));
+  },
+
+  /*── 连线输出签名（稠密文档渲染复用）──
+     签名覆盖 _renderConnection 的全部输入：几何 g（含锚点、控制点、扇出偏移）、
+     缩放 s、连线颜色与虚线/标签、两端镜像与颜色、选中/移动/高亮/模式、
+     断裂预览。输入变则签名变，重新渲染；签名相同说明本次渲染的所有 DOM
+     输出与上一帧逐字相同，整条跳过是安全的。
+     g 是 _getConnGeometry 的纯函数结果，节点坐标/尺寸/镜像、conn.cp1/cp2/y、
+     扇出偏移、模式的变化都会反映在它的 8 个数值里，因此签名不必再枚举。
+     颜色记输入（conn.color / 源节点色 / 跟随设置 / 断裂预览布尔），
+     不调用 _resolveColor，避免每条连线都分配结果对象。
+     签名用一条复用缓冲区逐字段比较：命中帧零分配、无哈希碰撞风险；
+     只有未命中才 slice 一份存入 Map。*/
+  _connRenderSigFill(conn, k, fromNode, toNode, g, s, isSel) {
+    const b = this._connSigBuf || (this._connSigBuf = []);
+    const mv = this._seqMoveState;
+    b[0] = s;
+    b[1] = g.fromOut.x; b[2] = g.fromOut.y; b[3] = g.toIn.x; b[4] = g.toIn.y;
+    b[5] = g.cp.c1x; b[6] = g.cp.c1y; b[7] = g.cp.c2x; b[8] = g.cp.c2y;
+    b[9] = conn.label || '';
+    b[10] = conn.dashed ? 1 : 0;
+    b[11] = conn.color || '';
+    b[12] = conn.y === undefined ? '' : conn.y;
+    b[13] = fromNode.mirrored ? 1 : 0;
+    b[14] = toNode.mirrored ? 1 : 0;
+    b[15] = fromNode.color || '';
+    b[16] = fromNode.lifeColor || '';
+    b[17] = this._connFollowsNodeColor() ? 1 : 0;
+    b[18] = isSel ? 1 : 0;
+    b[19] = (mv && mv.kind && (mv.kind === 'conn' || mv.kind === 'pin') &&
+      (mv.ids ? mv.ids.indexOf(conn.id) >= 0 : mv.connId === conn.id)) ? 1 : 0;
+    b[20] = (this.hlConnKeys && this.hlConnKeys.has(k)) ? 1 : 0;
+    b[21] = this._isSeqMode() ? 1 : 0;
+    b[22] = this._seqMsgBreaking(conn, fromNode, toNode) ? 1 : 0;
+    b[23] = this._seqMsgFollow ? 1 : 0;
+    b[24] = fromNode.life === undefined ? '' : fromNode.life;
+    b[25] = toNode.life === undefined ? '' : toNode.life;
+    return b;
+  },
+  _connRenderSigEq(a, b) {
+    for (let i = 0; i < 26; i++) { if (a[i] !== b[i]) return false; }
+    return true;
+  },
+  //单条签名作废：元素被删除、或增量路径绕过主扫描渲染了它。
+  _invalidateConnRenderSig(k) {
+    if (this._connRenderSig) this._connRenderSig.delete(k);
+  },
+  //整批作废：任何可能连元素归属/外部样式一起改动的交互都走这里。
+  //清空后下一帧走一次完整渲染。
+  _clearConnRenderSigs() { this._connRenderSig = null; },
+  //签名命中时复查元素确实还在文档中：兜住任何遗漏的删除路径。只查映射
+  //登记不够——骨架重建会让映射里的旧元素脱离文档，必须按 isConnected 实检。
+  _connRenderSigElsExist(k, hasLabel) {
+    const vis = this._visPathByKey && this._visPathByKey.get(k);
+    const hit = this._hitPathByKey && this._hitPathByKey.get(k);
+    const arrows = this._arrowPathByKey && this._arrowPathByKey.get(k);
+    const lbl = this._labelByKey && this._labelByKey.get(k);
+    return !!(vis && vis.isConnected && hit && hit.isConnected &&
+      arrows && arrows.length === 2 && arrows[0].isConnected && arrows[1].isConnected &&
+      (!hasLabel || (lbl && lbl.isConnected)));
   },
 
   _doRenderLines() {
@@ -5473,13 +5735,25 @@ Object.assign(App, {
       const bbT = Math.min(g.fromOut.y, g.fromOut.y + g.cp.c1y, g.toIn.y + g.cp.c2y, g.toIn.y);
       const bbB = Math.max(g.fromOut.y, g.fromOut.y + g.cp.c1y, g.toIn.y + g.cp.c2y, g.toIn.y);
       if (bbR < vpL - margin || bbL > vpR + margin || bbB < vpT - margin || bbT > vpB + margin) return;
-      this._renderConnection(conn, k, fromNode, toNode, this._connIsSel(k), s, linesGroup, labelsGroup);
+      //签名命中 = 本帧所有 DOM 输出与上一帧逐字相同，整条跳过渲染。
+      //seen 仍记下 k，孤儿清理据此保留这些元素，与逐次渲染一致。
+      const isSel = this._connIsSel(k);
+      const sig = this._connRenderSigFill(conn, k, fromNode, toNode, g, s, isSel);
+      const sigCache = this._connRenderSig || (this._connRenderSig = new Map());
+      const prev = sigCache.get(k);
+      if (prev && this._connRenderSigEq(prev, sig) && this._connRenderSigElsExist(k, !!conn.label)) {
+        seen.add(k);
+        return;
+      }
+      //g 已含锚点与控制点，直接交给 _renderConnection 复用（少算一次几何）。
+      this._renderConnection(conn, k, fromNode, toNode, isSel, s, linesGroup, labelsGroup, g);
+      sigCache.set(k, sig.slice(0, 26));
       seen.add(k);
     });
 
     // 丢弃孤儿元素——仅在完整渲染期间进行（过滤式渲染会跳过此步）
     if (!filter) {
-      for (const [k, p] of this._visPathByKey) { if (!seen.has(k)) { p.remove(); this._visPathByKey.delete(k); } }
+      for (const [k, p] of this._visPathByKey) { if (!seen.has(k)) { p.remove(); this._visPathByKey.delete(k); this._invalidateConnRenderSig(k); } }
       for (const [k, p] of this._hitPathByKey) { if (!seen.has(k)) { p.remove(); this._hitPathByKey.delete(k); } }
       for (const [k, p] of this._labelByKey) { if (!seen.has(k)) { p.remove(); this._labelByKey.delete(k); } }
       for (const [k, arr] of this._arrowPathByKey) { if (!seen.has(k)) { arr.forEach(el => el.remove()); this._arrowPathByKey.delete(k); } }
@@ -5609,11 +5883,15 @@ Object.assign(App, {
   // 渲染单条连线（创建或更新）。供全量扫描的
   // _doRenderLines 与增量平移更新共同使用。更新持久化映射
   // （_visPathByKey / _hitPathByKey / _labelByKey）。
-  _renderConnection(conn, k, fromNode, toNode, isSelected, s, linesGroup, labelsGroup) {
+  //connGeo 是主扫描为视口剔除算好的 _getConnGeometry 结果，传入即可省去
+  //一次几何计算；增量平移路径没有这份结果，省略参数走 _buildLinePath 自算。
+  _renderConnection(conn, k, fromNode, toNode, isSelected, s, linesGroup, labelsGroup, connGeo) {
     //关联高亮时（hlConnKeys 含 k）创建的元素直接进入抬升组，使新渲染的
     //路径/标签/箭头从一开始就盖过其他连线；非高亮时目标组即常驻组。
     const hlT = this._hlTargetsFor(k, linesGroup, labelsGroup);
-    const geo = this._buildLinePath(conn, fromNode, toNode, s);
+    const geo = connGeo
+      ? this._buildLinePathFromGeo(conn, fromNode, connGeo, s)
+      : this._buildLinePath(conn, fromNode, toNode, s);
     //"调整位置"模式下的消息连线：加高亮类并让命中路径显示上下移动光标。
     //多选整组一起移动时，组内每一条都算"正在移动"。
     const mv = this._seqMoveState;
@@ -5635,21 +5913,25 @@ Object.assign(App, {
       hlT.lines.appendChild(el);
       return el;
     });
-    path.setAttribute('d', geo.d);
-    path.setAttribute('class', pathCls);
+    //属性统一走幂等写入：视图不变时（选中、清除高亮、平移后的全量扫描）
+    //几何与样式值都与当前 DOM 相同，跳过写入可避免整批连线的样式失效。
+    Weave.Util.setAttr(path, 'd', geo.d);
+    Weave.Util.setAttr(path, 'class', pathCls);
     //描边宽度以属性写入（见 .line 的 CSS 注释：calc()/var() 在 Firefox
     //中不可靠，且 CSS 过渡会在缩放时造成线宽抖动）。
-    path.setAttribute('stroke-width', String((isSelected ? 4 : 2.5) * s));
+    Weave.Util.setAttr(path, 'stroke-width', String((isSelected ? 4 : 2.5) * s));
     //线型：虚线间隔与描边宽度同规则按缩放预乘（SVG 内坐标已预乘 scale），
     //实线清掉该属性。箭头不受线型影响，始终实心。断裂预览同样走虚线。
-    if (conn.dashed || breakHex) path.setAttribute('stroke-dasharray', (7 * s) + ' ' + (5 * s));
-    else path.removeAttribute('stroke-dasharray');
+    if (conn.dashed || breakHex) Weave.Util.setAttr(path, 'stroke-dasharray', (7 * s) + ' ' + (5 * s));
+    else if (path.hasAttribute('stroke-dasharray')) path.removeAttribute('stroke-dasharray');
     //断裂预览的红色以内联样式写入：它要盖过预设色的类（s-blue 等）与连线自己的
-    //颜色，而内联样式优先级最高。
-    if (breakHex) path.setAttribute('style', 'stroke:' + breakHex);
-    else if (geo.pathStyle) path.setAttribute('style', geo.pathStyle);
-    else path.removeAttribute('style');
-    path.style.pointerEvents = 'none';
+    //颜色，而内联样式优先级最高。pointer-events 经 CSSOM 写入，浏览器随之
+    //序列化整个 style 属性，输出形式与逐次写入时一致；先删属性再写回时
+    //setStyle 的比较也会因读回空串而重新写入。
+    const inlineStyle = breakHex ? 'stroke:' + breakHex : geo.pathStyle;
+    if (inlineStyle) Weave.Util.setAttr(path, 'style', inlineStyle);
+    else if (path.hasAttribute('style')) path.removeAttribute('style');
+    Weave.Util.setStyle(path, 'pointerEvents', 'none');
 
     const hitPath = this._reconcileEl(this._hitPathByKey, k, () => {
       const el = Weave.Util.svgEl('path', {
@@ -5662,8 +5944,8 @@ Object.assign(App, {
       return el;
     });
     //移动模式下该连线的命中路径显示上下移动光标（拖动判定见 _bindConnEl）。
-    hitPath.style.cursor = isMoving ? 'ns-resize' : 'pointer';
-    hitPath.setAttribute('d', geo.d);
+    Weave.Util.setStyle(hitPath, 'cursor', isMoving ? 'ns-resize' : 'pointer');
+    Weave.Util.setAttr(hitPath, 'd', geo.d);
 
     // 标签位于实际三次贝塞尔曲线中点（t=0.5），跟随曲线控制点
     const mp = Weave.Geom.connLabelPos(geo.fromOut, geo.toIn, geo.cp);
@@ -5677,9 +5959,9 @@ Object.assign(App, {
         this._bindConnEl(el, k);
         return el;
       });
-      lbl.setAttribute('x', mp.x * s);
-      lbl.setAttribute('y', mp.y * s);
-      lbl.textContent = conn.label;
+      Weave.Util.setAttr(lbl, 'x', mp.x * s);
+      Weave.Util.setAttr(lbl, 'y', mp.y * s);
+      Weave.Util.setText(lbl, conn.label);
       lbl.classList.toggle('selected', isSelected);
     } else {
       this._removeReconciled(this._labelByKey, k);
@@ -5693,9 +5975,15 @@ Object.assign(App, {
     // 的 mirror 状态不同，输入箭头就会被翻转。
     //箭头取色与连线同步（断裂预览时一并变红），否则会出现红线上挂着一个蓝箭头。
     const arrowHex = breakHex || geo.hex;
-    const ar = Weave.Geom.connArrows(geo.fromOut, geo.toIn, geo.cp, s, arrowHex,
-      this._isSeqMode() ? (geo.toIn.x >= geo.fromOut.x ? 1 : -1) : Weave.Geom.connArrowBaseX(fromNode),
-      this._isSeqMode() ? (geo.toIn.x >= geo.fromOut.x ? 1 : -1) : Weave.Geom.connArrowBaseX(toNode));
+    //箭头基本方向：时序图按消息左右走向，节点图取各自 socket 侧。
+    //模式只判一次，同一条连线的两端共用这个结果。
+    const seq = this._isSeqMode();
+    const seqDir = geo.toIn.x >= geo.fromOut.x ? 1 : -1;
+    const baseOutX = seq ? seqDir : Weave.Geom.connArrowBaseX(fromNode);
+    const baseInX = seq ? seqDir : Weave.Geom.connArrowBaseX(toNode);
+    //曲线采样按 conn.id 缓存（与 scale 无关），只按当前缩放与颜色展开形状。
+    const ar = Weave.Geom.connArrowsFromParts(
+      this._connArrowPartsCached(k, geo, baseOutX, baseInX), s, arrowHex);
     const arr = this._reconcileEl(this._arrowPathByKey, k, () => {
       const a = [Weave.Util.svgEl('path', { 'data-conn-key': k, class: 'conn-arrow' }),
                  Weave.Util.svgEl('path', { 'data-conn-key': k, class: 'conn-arrow' })];
@@ -5703,20 +5991,21 @@ Object.assign(App, {
       hlT.lines.appendChild(a[1]);
       return a;
     });
-    arr[0].setAttribute('d', ar.dOut);
-    arr[1].setAttribute('d', ar.dIn);
+    Weave.Util.setAttr(arr[0], 'd', ar.dOut);
+    Weave.Util.setAttr(arr[1], 'd', ar.dIn);
     //时序消息是单向的：只在目标端画箭头，源端箭头隐藏（连线仍是同一套几何）。
-    arr[0].setAttribute('visibility', this._isSeqMode() ? 'hidden' : 'visible');
-    arr[0].setAttribute('fill', ar.hex);
-    arr[1].setAttribute('fill', ar.hex);
+    Weave.Util.setAttr(arr[0], 'visibility', this._isSeqMode() ? 'hidden' : 'visible');
+    Weave.Util.setAttr(arr[0], 'fill', ar.hex);
+    Weave.Util.setAttr(arr[1], 'fill', ar.hex);
     const arrowStroke = 'stroke-width:' + ar.strokeW + ';stroke:' + ar.hex;
-    arr[0].setAttribute('style', arrowStroke);
-    arr[1].setAttribute('style', arrowStroke);
+    Weave.Util.setAttr(arr[0], 'style', arrowStroke);
+    Weave.Util.setAttr(arr[1], 'style', arrowStroke);
     arr[0].classList.toggle('selected', isSelected);
     arr[1].classList.toggle('selected', isSelected);
   },
 
   _removeConnection(k) {
+    this._invalidateConnRenderSig(k);
     this._removeReconciled(this._visPathByKey, k);
     this._removeReconciled(this._hitPathByKey, k);
     this._removeReconciled(this._labelByKey, k);
@@ -5733,6 +6022,7 @@ Object.assign(App, {
     this._hlLiftPos.push({ el, group, index: Array.prototype.indexOf.call(group.children, el) });
   },
   _hlLiftConnection(k, svg) {
+    this._clearConnRenderSigs();
     const lift = this._hlLiftLayer();
     if (!lift) return;
     const liftLines = lift.querySelector('.lines');
@@ -5773,11 +6063,28 @@ Object.assign(App, {
   // _connByIdMap：conn.id → 连线对象
   _buildSpatialIndex() {
     const cs = this._cellSize;
+    const nodes = this.canvasState.nodes, conns = this.canvasState.connections;
+    /*索引的四个 Map 只由 cellSize、节点 id/x/y、连线 id/from/to 决定。
+      逐字段与上次构建的指纹比较：视图变化（缩放/平移/选中/悬停）不改这些
+      字段，_doRenderLines 与 _postRenderUpdate 连续调用时第二份索引完全
+      是重复计算，直接跳过。指纹命中路径复用缓冲区、零分配。*/
+    const buf = this._spatialSigBuf || (this._spatialSigBuf = []);
+    let i = 0;
+    buf[i++] = cs; buf[i++] = nodes.length; buf[i++] = conns.length;
+    for (const n of nodes) { buf[i++] = n.x; buf[i++] = n.y; buf[i++] = n.id; }
+    for (const c of conns) { buf[i++] = c.id; buf[i++] = c.from; buf[i++] = c.to; }
+    const prev = this._spatialSig;
+    let same = !!prev && prev.length === i;
+    if (same) { for (let j = 0; j < i; j++) { if (prev[j] !== buf[j]) { same = false; break; } } }
+    //仍重置 _lastVisibleCells，保持与原实现逐字一致的副作用
+    //（增量平移的 goneCells 计算依赖这个重置）。
+    if (same) { this._lastVisibleCells = null; return; }
+
     this._nodeCells = new Map();
     this._nodeCellMap = new Map();
     this._connByNode = new Map();
     this._connByIdMap = new Map();
-    for (const node of this.canvasState.nodes) {
+    for (const node of nodes) {
       const cx = isNaN(node.x) ? 0 : Math.floor(node.x / cs);
       const cy = isNaN(node.y) ? 0 : Math.floor(node.y / cs);
       const ck = cx + ',' + cy;
@@ -5786,7 +6093,7 @@ Object.assign(App, {
       this._nodeCellMap.set(node.id, ck);
       this._connByNode.set(node.id, new Set());
     }
-    for (const conn of this.canvasState.connections) {
+    for (const conn of conns) {
       // 以连线自身的 id 为键，使同一对节点之间
       // 的平行连线各自在索引中拥有独立的槽位。
       const k = conn.id;
@@ -5795,6 +6102,7 @@ Object.assign(App, {
       const ts = this._connByNode.get(conn.to); if (ts) ts.add(k);
     }
     this._lastVisibleCells = null;
+    this._spatialSig = buf.slice(0, i);
   },
 
   // 查找与给定世界坐标矩形相交的已注册网格单元格
@@ -5840,7 +6148,8 @@ Object.assign(App, {
       const cell = this._nodeCellMap.get(node.id);
       const vis = cell && visibleCells.has(cell) && !this._isCollapseHidden(node.id);
       const el = this._nodeElMap.get(node.id);
-      if (el) el.style.display = vis ? '' : 'none';
+      //大文档平移/缩放时每帧都会走这里；值与当前 DOM 相同时不写入。
+      if (el) Weave.Util.setStyle(el, 'display', vis ? '' : 'none');
     }
   },
 
@@ -5897,7 +6206,10 @@ Object.assign(App, {
           // 传入实时选中状态，使被剔除后重新进入
           // 视口的连线保持高亮（App.selectedConnIds 是
           // 事实来源）。
-          this._renderConnection(conn, k, fromNode, toNode, this._connIsSel(k), s, linesGroup, labelsGroup);
+          //增量路径绕过主扫描直接渲染：作废该连线的签名，使随后任何一次
+      //_doRenderLines 重新核对并写入完整的期望输出。
+      this._invalidateConnRenderSig(k);
+      this._renderConnection(conn, k, fromNode, toNode, this._connIsSel(k), s, linesGroup, labelsGroup);
         }
       }
     }
@@ -8550,9 +8862,10 @@ Object.assign(App, {
     this._setRegionMode(!this._regionModeActive);
     this.showToast(this.t(this._regionModeActive ? 'toast.regionModeOn' : 'toast.regionModeOff'), 'info');
   },
+  //克隆节点：新 id，节点名与原节点完全相同。
   _cloneNode(src, offsetX, offsetY) {
     const id = this._genId();
-    const c = { id, label: this.t('misc.copySuffix', { label: src.label || this.t('misc.untitled') }), desc: src.desc, color: src.color,
+    const c = { id, label: src.label, desc: src.desc, color: src.color,
       x: (src.x || 0) + (offsetX || 30), y: (src.y || 0) + (offsetY || 30),
       mirrored: !!src.mirrored };
     const size = Weave.Geom.getNodeSize(src); c.w = size.w; c.h = size.h;
@@ -8561,7 +8874,7 @@ Object.assign(App, {
     if (src.lifeColor) c.lifeColor = src.lifeColor;
     this.canvasState.nodes.push(c);
     this._nodeZOrder.push(id);
-    //克隆节点落位后同步分区归属（粘贴副本落入分区 → 加入该分区 nodeIds）。
+    //克隆节点落位后同步分区归属（新节点落入分区 → 加入该分区 nodeIds）。
     this._syncNodeRegionMembership(id);
     return id;
   },
@@ -8652,6 +8965,7 @@ Object.assign(App, {
     });
   },
   closeInlineEdit() {
+    this._clearConnRenderSigs();
     if (this._inlineEditTarget) {
       const t = this._inlineEditTarget.type;
       const id = this._inlineEditTarget.id;
@@ -8697,6 +9011,8 @@ Object.assign(App, {
   },
 
   inlineEdit(type, id) {
+    //内联编辑会直接改 DOM 文本；作废签名让随后的渲染走完整写入路径。
+    this._clearConnRenderSigs();
     if (this.readOnly) return;
     if (this._inlineEditTarget) this.closeInlineEdit();
     const el = this._getEl('inlineEdit');
@@ -11037,7 +11353,9 @@ window.addEventListener('beforeunload', function() {
   if (App._nodeDragSnapBatch) App._settleNodeDragSnapBatch(false, true);
   else App.saveCanvas();
 });
-window.addEventListener('resize', function() { App.applyViewTransform(); });
+//窗口尺寸变化会改变舞台宽高：先刷新缓存，网格重绘、视口剔除与坐标 HUD
+//才会用上新尺寸；applyViewTransform 随后重画网格并同步视图。
+window.addEventListener('resize', function() { App._refreshContainerCache(); App.applyViewTransform(); });
 </script>
 </body>
 </html>
