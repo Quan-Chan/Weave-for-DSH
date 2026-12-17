@@ -2,7 +2,7 @@
 //
 // Run it from a directory that has the harness packages installed, e.g.
 //   mkdir -p /tmp/dshreg && cd /tmp/dshreg
-//   npm i @deepseek-ai/dsh-tools@0.2.1-rc.2 @deepseek-ai/cordis@4.0.5
+//   npm i @deepseek-ai/dsh-tools@0.3.0-rc.2 @deepseek-ai/cordis@4.2.0
 //   node <repo>/test/host.test.mjs
 // (or, from elsewhere: WEAVE_REPO=<repo> node <repo>/test/host.test.mjs)
 //
@@ -68,19 +68,25 @@ const tools = []
 const skills = []
 const handlers = new Map()
 
+const rootCtx = {
+  connection: {
+    rpc: {
+      handle: (channel, handler) => { handlers.set(channel, handler); return () => handlers.delete(channel) },
+    },
+  },
+}
+
 const ctx = {
   logger: { warn: (m) => console.log('WARN', m), info: () => {}, error: () => {} },
   effect: (fn) => { fn(); return () => {} },
   get: (key) => (key === 'skills' ? { register: (s) => skills.push(s) } : undefined),
   tools: { register: (t) => tools.push(t) },
   webServer: { register: (r) => { routes.push(r); return () => {} } },
-  root: {
-    connection: {
-      rpc: {
-        handle: (channel, handler) => { handlers.set(channel, handler); return () => handlers.delete(channel) },
-      },
-    },
-  },
+  // Cordis 4.1+ exposes the root context only through this symbol and removed
+  // the `ctx.root` property. The throwing getter makes an accidental legacy
+  // read fail loudly in this regression.
+  [Symbol.for('cordis.root')]: rootCtx,
+  get root() { throw new Error('ctx.root was removed in Cordis 4.1+') },
 }
 mod.apply(ctx)
 
@@ -142,6 +148,27 @@ check('execute rejects on abort', abortErr !== null && /abort/i.test(abortErr.me
 // --- 9. unknown endpoint ---
 const unknown = await take('nope', {}, undefined)
 check('unknown endpoint returns error', unknown.ok === false, unknown)
+
+// --- 10. older Cordis (no Context.root symbol) still reaches the root via ctx.root ---
+{
+  const legacyHandlers = new Map()
+  const legacyCtx = {
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+    effect: (fn) => { fn(); return () => {} },
+    get: () => undefined,
+    tools: { register: () => {} },
+    webServer: { register: () => () => {} },
+    root: {
+      connection: {
+        rpc: {
+          handle: (channel, handler) => { legacyHandlers.set(channel, handler); return () => legacyHandlers.delete(channel) },
+        },
+      },
+    },
+  }
+  mod.apply(legacyCtx)
+  check('legacy ctx.root fallback registers rpc channel', legacyHandlers.has('/weave'), [...legacyHandlers.keys()])
+}
 
 rmSync(staged, { recursive: true, force: true })
 
